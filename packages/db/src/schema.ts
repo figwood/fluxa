@@ -257,3 +257,13 @@ export const integrations = sqliteTable('integrations', {
   enabled: integer('enabled', { mode: 'boolean' }).notNull().default(true),
   createdAt: integer('created_at', { mode: 'timestamp_ms' }).notNull(),
 });
+
+// ---------------------------------------------------------------------------
+// Artifacts (Config Snapshots & Deployment Logs — stored in D1 by default)
+// ---------------------------------------------------------------------------
+
+export const artifacts = sqliteTable('artifacts', {
+  key: text('key').primaryKey(),
+  content: text('content').notNull(),
+  createdAt: integer('created_at', { mode: 'timestamp_ms' }).notNull(),
+});

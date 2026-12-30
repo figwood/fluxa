@@ -9,6 +9,13 @@
     "not_found_handling": "single-page-application",
     "run_worker_first": ["/api/*"]
   },
+  "d1_databases": [
+    {
+      "binding": "DB",
+      "database_name": "fluxa-db",
+      "database_id": "c7373719-605b-48d2-9284-74b78b826921"
+    }
+  ],
   "routes": [
     {
       "pattern": "fluxa.fogsea.top",

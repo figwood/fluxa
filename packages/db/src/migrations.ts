@@ -186,4 +186,10 @@ CREATE TABLE IF NOT EXISTS integrations (
   enabled INTEGER NOT NULL DEFAULT 1,
   created_at INTEGER NOT NULL
 );
+
+CREATE TABLE IF NOT EXISTS artifacts (
+  key TEXT PRIMARY KEY,
+  content TEXT NOT NULL,
+  created_at INTEGER NOT NULL
+);
 `;

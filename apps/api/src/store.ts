@@ -1,5 +1,6 @@
 import { createSeedData } from '@fluxa/db';
 import { encryptSecret, decryptSecret } from './crypto';
+import { getD1Artifact, putD1Artifact, truncateArtifact } from './d1-store';
 
 export interface StoredUser {
   id: string;
@@ -259,6 +260,7 @@ export interface FluxaStore {
 export async function createFluxaStore(options?: {
   encryptionKey?: string;
   persistence?: PersistenceHook;
+  db?: D1Database;
   r2?: R2Bucket;
 }): Promise<FluxaStore> {
   const encryptionKey = options?.encryptionKey || DEFAULT_DEV_ENCRYPTION_KEY;
@@ -334,13 +336,20 @@ export async function createFluxaStore(options?: {
         await options.r2.put(key, value);
         return;
       }
-      state.artifacts[key] = value;
+      if (options?.db) {
+        await putD1Artifact(options.db, key, value);
+        return;
+      }
+      state.artifacts[key] = truncateArtifact(value);
       await store.persist();
     },
     async getArtifact(key: string) {
       if (options?.r2) {
         const obj = await options.r2.get(key);
         return obj ? obj.text() : null;
+      }
+      if (options?.db) {
+        return getD1Artifact(options.db, key);
       }
       return state.artifacts[key] ?? null;
     },

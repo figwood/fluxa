@@ -84,6 +84,7 @@ export function createApp(options?: CreateAppOptions) {
       storePromise = createFluxaStore({
         persistence: options?.persistence,
         encryptionKey: options?.encryptionKey ?? env?.ENCRYPTION_KEY ?? DEFAULT_DEV_ENCRYPTION_KEY,
+        db: env?.DB,
         r2: options?.r2 ?? env?.ARTIFACTS,
       });
     }

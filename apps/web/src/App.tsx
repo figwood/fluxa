@@ -1,8 +1,9 @@
 import { useCallback, useEffect, useState } from 'react';
 import { apiRequest, getStoredToken, setStoredToken } from './api';
+import { parseRoute, pushRoute, type AppRoute } from './router';
 import { WorkflowEditor, type WorkflowData } from './WorkflowEditor';
 
-type TabKey = 'overview' | 'catalog' | 'releases' | 'config' | 'workflows' | 'governance';
+type TabKey = 'statistics' | 'catalog' | 'releases' | 'config' | 'workflows' | 'governance';
 
 interface DemoUser {
   id: string;
@@ -101,14 +102,6 @@ interface AuditLogItem {
   createdAt: number;
 }
 
-interface IntegrationItem {
-  id: string;
-  kind: 'repo' | 'deploy' | 'notifier';
-  provider: string;
-  name: string;
-  enabled: boolean;
-}
-
 interface RoleItem {
   id: string;
   scope: string;
@@ -154,7 +147,17 @@ function formatTime(ts?: number | null) {
 }
 
 export function App() {
-  const [tab, setTab] = useState<TabKey>('overview');
+  const initialRoute = typeof window !== 'undefined' ? parseRoute(window.location.pathname) : { page: 'releases' as const };
+  const initialTab: TabKey =
+    initialRoute.page === 'release-new' || initialRoute.page === 'release-detail' || initialRoute.page === 'releases'
+      ? 'releases'
+      : initialRoute.page === 'config-detail'
+        ? 'config'
+        : initialRoute.page === 'audit'
+          ? 'governance'
+          : initialRoute.page;
+
+  const [tab, setTab] = useState<TabKey>(initialTab);
   const [toast, setToast] = useState<{ msg: string; error?: boolean } | null>(null);
 
   const [demoUsers, setDemoUsers] = useState<DemoUser[]>([]);
@@ -168,7 +171,6 @@ export function App() {
   const [workflows, setWorkflows] = useState<WorkflowItem[]>([]);
   const [releases, setReleases] = useState<ReleaseItem[]>([]);
   const [auditLogs, setAuditLogs] = useState<AuditLogItem[]>([]);
-  const [integrations, setIntegrations] = useState<IntegrationItem[]>([]);
   const [roles, setRoles] = useState<RoleItem[]>([]);
   const [notifications, setNotifications] = useState<Array<{ id: string; title: string; body: string; createdAt: number }>>([]);
 
@@ -180,20 +182,29 @@ export function App() {
   const [tagsView, setTagsView] = useState<{ slug: string; tags: Array<{ name: string; commitSha: string }> } | null>(null);
 
   const [newRel, setNewRel] = useState({ systemId: 'sys-payments', envKey: 'prod', serviceId: 'svc-checkout-api', targetVersion: 'v1.4.0', title: '', description: '' });
-  const [releaseView, setReleaseView] = useState<'list' | 'create' | 'detail'>('list');
-  const [selectedReleaseId, setSelectedReleaseId] = useState<string | null>(null);
+  const [releaseView, setReleaseView] = useState<'list' | 'create' | 'detail'>(
+    initialRoute.page === 'release-new' ? 'create' : initialRoute.page === 'release-detail' ? 'detail' : 'list',
+  );
+  const [selectedReleaseId, setSelectedReleaseId] = useState<string | null>(
+    initialRoute.page === 'release-detail' ? initialRoute.key : null,
+  );
   const [releaseStatusFilter, setReleaseStatusFilter] = useState<string>('all');
   const [artifactView, setArtifactView] = useState<{ title: string; body: string } | null>(null);
 
-  const [cfgScope, setCfgScope] = useState<'system' | 'service'>('service');
-  const [cfgScopeId, setCfgScopeId] = useState('svc-checkout-api');
-  const [cfgEnvKey, setCfgEnvKey] = useState('prod');
+  const [cfgScope, setCfgScope] = useState<'system' | 'service'>(
+    initialRoute.page === 'config-detail' ? initialRoute.scope : 'service',
+  );
+  const [cfgScopeId, setCfgScopeId] = useState(
+    initialRoute.page === 'config-detail' ? initialRoute.scopeId : 'svc-checkout-api',
+  );
+  const [cfgEnvKey, setCfgEnvKey] = useState(
+    initialRoute.page === 'config-detail' ? initialRoute.envKey : 'prod',
+  );
   const [cfgKey, setCfgKey] = useState('');
   const [cfgValue, setCfgValue] = useState('');
   const [cfgSecret, setCfgSecret] = useState(false);
   const [resolvedEnv, setResolvedEnv] = useState<ResolvedEnvVar[]>([]);
 
-  const [newIntg, setNewIntg] = useState({ kind: 'notifier', provider: 'webhook', name: '', webhookUrl: '' });
   const [ruleInput, setRuleInput] = useState(
     JSON.stringify({ all: [{ inSystemRole: 'tech_leader' }, { neq: ['$operator', '$reporter'] }] }, null, 2),
   );
@@ -204,9 +215,72 @@ export function App() {
     setTimeout(() => setToast(null), 3200);
   }, []);
 
+  const loadResolvedEnv = useCallback(async (serviceId: string, envKey: string) => {
+    if (!serviceId) return;
+    const data = await apiRequest<{ vars: ResolvedEnvVar[] }>(`/api/services/${serviceId}/resolved-env?envKey=${envKey}`);
+    setResolvedEnv(data.vars);
+  }, []);
+
+  const applyRoute = useCallback(
+    (route: AppRoute) => {
+      if (route.page === 'releases') {
+        setTab('releases');
+        setReleaseView('list');
+        setSelectedReleaseId(null);
+      } else if (route.page === 'release-new') {
+        setTab('releases');
+        setReleaseView('create');
+        setSelectedReleaseId(null);
+      } else if (route.page === 'release-detail') {
+        setTab('releases');
+        setReleaseView('detail');
+        setSelectedReleaseId(route.key);
+      } else if (route.page === 'statistics') {
+        setTab('statistics');
+      } else if (route.page === 'catalog') {
+        setTab('catalog');
+      } else if (route.page === 'config') {
+        setTab('config');
+      } else if (route.page === 'config-detail') {
+        setTab('config');
+        setCfgScope(route.scope);
+        setCfgScopeId(route.scopeId);
+        setCfgEnvKey(route.envKey);
+        if (route.scope === 'service') {
+          loadResolvedEnv(route.scopeId, route.envKey).catch(() => {});
+        }
+      } else if (route.page === 'workflows') {
+        setTab('workflows');
+      } else if (route.page === 'audit') {
+        setTab('governance');
+      }
+    },
+    [loadResolvedEnv],
+  );
+
+  const navigate = useCallback(
+    (route: AppRoute, replace = false) => {
+      pushRoute(route, replace);
+      applyRoute(route);
+    },
+    [applyRoute],
+  );
+
+  useEffect(() => {
+    // Normalize "/" to "/releases"
+    if (window.location.pathname === '/') {
+      pushRoute({ page: 'releases' }, true);
+    }
+    const onPopState = () => {
+      applyRoute(parseRoute(window.location.pathname));
+    };
+    window.addEventListener('popstate', onPopState);
+    return () => window.removeEventListener('popstate', onPopState);
+  }, [applyRoute]);
+
   const refreshAll = useCallback(async (overrideRange?: '7d' | '30d') => {
     const activeRange = overrideRange ?? statsRange;
-    const [sum, sys, env, svc, ev, wf, rel, aud, intg, rl, nt] = await Promise.all([
+    const [sum, sys, env, svc, ev, wf, rel, aud, rl, nt] = await Promise.all([
       apiRequest<DashboardSummary>(`/api/dashboard/summary?range=${activeRange}`),
       apiRequest<{ systems: SystemItem[] }>('/api/systems'),
       apiRequest<{ environments: EnvItem[] }>('/api/environments'),
@@ -215,7 +289,6 @@ export function App() {
       apiRequest<{ workflows: WorkflowItem[] }>('/api/workflows'),
       apiRequest<{ releases: ReleaseItem[] }>('/api/releases'),
       apiRequest<{ auditLogs: AuditLogItem[] }>('/api/audit-logs?limit=50'),
-      apiRequest<{ integrations: IntegrationItem[] }>('/api/integrations'),
       apiRequest<{ roles: RoleItem[] }>('/api/roles'),
       apiRequest<{ notifications: Array<{ id: string; title: string; body: string; createdAt: number }> }>('/api/notifications'),
     ]);
@@ -227,16 +300,9 @@ export function App() {
     setWorkflows(wf.workflows);
     setReleases(rel.releases);
     setAuditLogs(aud.auditLogs);
-    setIntegrations(intg.integrations);
     setRoles(rl.roles);
     setNotifications(nt.notifications);
   }, [statsRange]);
-
-  const loadResolvedEnv = useCallback(async (serviceId: string, envKey: string) => {
-    if (!serviceId) return;
-    const data = await apiRequest<{ vars: ResolvedEnvVar[] }>(`/api/services/${serviceId}/resolved-env?envKey=${envKey}`);
-    setResolvedEnv(data.vars);
-  }, []);
 
   useEffect(() => {
     (async () => {
@@ -260,12 +326,17 @@ export function App() {
           setCurrentUser(login.user);
         }
         await refreshAll();
-        await loadResolvedEnv('svc-checkout-api', 'prod');
+        if (initialRoute.page === 'config-detail' && initialRoute.scope === 'service') {
+          await loadResolvedEnv(initialRoute.scopeId, initialRoute.envKey);
+        } else {
+          await loadResolvedEnv('svc-checkout-api', 'prod');
+        }
       } catch (err) {
         notify(err instanceof Error ? err.message : 'Failed to load data', true);
       }
     })();
-  }, [refreshAll, loadResolvedEnv, notify]);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, []);
 
   async function switchDemoUser(email: string) {
     try {
@@ -343,8 +414,7 @@ export function App() {
       });
       setNewRel({ ...newRel, title: '', description: '' });
       await refreshAll();
-      setSelectedReleaseId(created.id);
-      setReleaseView('detail');
+      navigate({ page: 'release-detail', key: created.releaseKey });
       notify('Release created');
     } catch (err) {
       notify(err instanceof Error ? err.message : 'Failed to create release', true);
@@ -438,51 +508,61 @@ export function App() {
     }
   }
 
-  async function handleCreateIntegration(e: React.FormEvent) {
-    e.preventDefault();
-    try {
-      await apiRequest('/api/integrations', {
-        method: 'POST',
-        body: JSON.stringify({
-          kind: newIntg.kind,
-          provider: newIntg.provider,
-          name: newIntg.name,
-          config: newIntg.webhookUrl ? { webhookUrl: newIntg.webhookUrl } : {},
-          enabled: true,
-        }),
-      });
-      setNewIntg({ kind: 'notifier', provider: 'webhook', name: '', webhookUrl: '' });
-      await refreshAll();
-      notify('Integration added');
-    } catch (err) {
-      notify(err instanceof Error ? err.message : 'Failed to add integration', true);
-    }
+  const isAdmin = Boolean(
+    currentUser &&
+      (currentUser.access.isSysAdmin ||
+        currentUser.access.globalRoles.includes('admin') ||
+        currentUser.access.permissions.includes('*')),
+  );
+  const isLead = Boolean(
+    isAdmin ||
+      currentUser?.access.systemRoles.includes('tech_leader') ||
+      currentUser?.access.systemRoles.includes('tech_lead'),
+  );
+
+  const navItems: Array<{ key: TabKey; route: AppRoute; label: string; count?: number; visible: boolean }> = [
+    { key: 'releases', route: { page: 'releases' }, label: 'Releases', count: releases.length, visible: true },
+    { key: 'statistics', route: { page: 'statistics' }, label: 'Statistics', visible: isLead },
+    { key: 'catalog', route: { page: 'catalog' }, label: 'Service Catalog', count: services.length, visible: isLead },
+    { key: 'config', route: { page: 'config' }, label: 'Config & Secrets', count: envVars.length, visible: true },
+    { key: 'workflows', route: { page: 'workflows' }, label: 'Workflows', count: workflows.length, visible: isAdmin },
+    { key: 'governance', route: { page: 'audit' }, label: 'Audit & RBAC', count: auditLogs.length, visible: isAdmin },
+  ];
+
+  const visibleNavItems = navItems.filter((item) => item.visible);
+
+  function canAccessTab(t: TabKey): boolean {
+    if (t === 'statistics' || t === 'catalog') return isLead;
+    if (t === 'workflows' || t === 'governance') return isAdmin;
+    return true;
   }
 
-  const navItems: Array<{ key: TabKey; label: string; count?: number }> = [
-    { key: 'overview', label: 'Overview' },
-    { key: 'catalog', label: 'Service Catalog', count: services.length },
-    { key: 'releases', label: 'Releases', count: releases.length },
-    { key: 'config', label: 'Config & Secrets', count: envVars.length },
-    { key: 'workflows', label: 'Workflows', count: workflows.length },
-    { key: 'governance', label: 'Audit & RBAC', count: auditLogs.length },
-  ];
+  function copyCurrentUrl() {
+    navigator.clipboard?.writeText(window.location.href).then(
+      () => notify('Link copied to clipboard'),
+      () => notify(window.location.href),
+    );
+  }
 
   return (
     <div className="layout">
       <aside className="sidebar">
-        <div className="brand">
+        <div
+          className="brand"
+          style={{ cursor: 'pointer' }}
+          onClick={() => navigate({ page: 'releases' })}
+        >
           <img src="/fluxa-icon.jpg" alt="Fluxa" className="brand-icon" />
           <div className="brand-name">Fluxa</div>
         </div>
 
         <nav className="nav">
-          {navItems.map((item) => (
+          {visibleNavItems.map((item) => (
             <button
               key={item.key}
               type="button"
               className={`nav-btn ${tab === item.key ? 'active' : ''}`}
-              onClick={() => setTab(item.key)}
+              onClick={() => navigate(item.route)}
             >
               <span>{item.label}</span>
               {item.count !== undefined && <span className="muted" style={{ color: 'inherit', opacity: 0.75 }}>{item.count}</span>}
@@ -493,7 +573,7 @@ export function App() {
 
       <div className="main">
         <header className="topbar">
-          <h1 className="topbar-title">{navItems.find((n) => n.key === tab)?.label}</h1>
+          <h1 className="topbar-title">{navItems.find((n) => n.key === tab)?.label ?? 'Releases'}</h1>
           <div className="topbar-right">
             <span className="muted">Persona:</span>
             <select
@@ -515,39 +595,20 @@ export function App() {
         </header>
 
         <main className="content">
-          {tab === 'overview' && (
-            <>
-              <section className="grid-stats">
-                <div className="card">
-                  <div className="stat-label">Systems</div>
-                  <div className="stat-value">{summary?.systems ?? 0}</div>
-                </div>
-                <div className="card">
-                  <div className="stat-label">Services</div>
-                  <div className="stat-value">{summary?.services ?? 0}</div>
-                </div>
-                <div className="card">
-                  <div className="stat-label">Pending QA</div>
-                  <div className="stat-value" style={{ color: 'var(--primary)' }}>
-                    {summary?.pendingQaReviews ?? 0}
-                  </div>
-                </div>
-                <div className="card">
-                  <div className="stat-label">Prod Approvals</div>
-                  <div className="stat-value" style={{ color: 'var(--warning)' }}>
-                    {summary?.pendingApprovals ?? 0}
-                  </div>
-                </div>
-                <div className="card">
-                  <div className="stat-label">Deployments</div>
-                  <div className="stat-value">{summary?.deployments ?? 0}</div>
-                </div>
-                <div className="card">
-                  <div className="stat-label">Audit Events</div>
-                  <div className="stat-value">{summary?.auditLogs ?? 0}</div>
-                </div>
-              </section>
+          {!canAccessTab(tab) && (
+            <div className="card">
+              <h2 className="card-title">Access Denied</h2>
+              <p className="muted" style={{ marginTop: 8 }}>
+                Your current role does not have permission to view this page.
+              </p>
+              <button type="button" className="btn btn-primary btn-sm" onClick={() => navigate({ page: 'releases' })}>
+                Go to Releases
+              </button>
+            </div>
+          )}
 
+          {tab === 'statistics' && canAccessTab('statistics') && (
+            <>
               <div className="card">
                 <div className="card-header">
                   <div className="row">
@@ -579,7 +640,7 @@ export function App() {
                   const buckets = summary?.releaseStats ?? [];
                   const maxVal = Math.max(1, ...buckets.map((b) => b.total));
                   const width = Math.max(680, buckets.length * (statsRange === '7d' ? 92 : 28));
-                  const height = 190;
+                  const height = 220;
                   const padL = 32;
                   const padB = 28;
                   const padT = 14;
@@ -631,71 +692,40 @@ export function App() {
                 })()}
               </div>
 
-              <div className="grid-2">
+              <section className="grid-stats">
                 <div className="card">
-                  <div className="card-header">
-                    <h2 className="card-title">Recent Releases</h2>
-                    <button type="button" className="btn btn-sm" onClick={() => setTab('releases')}>
-                      Open Releases
-                    </button>
-                  </div>
-                  <div className="table-wrap">
-                    <table>
-                      <thead>
-                        <tr>
-                          <th>Key</th>
-                          <th>Title</th>
-                          <th>Env</th>
-                          <th>Status</th>
-                        </tr>
-                      </thead>
-                      <tbody>
-                        {releases.slice(0, 6).map((r) => (
-                          <tr key={r.id}>
-                            <td className="mono">{r.releaseKey}</td>
-                            <td>{r.title}</td>
-                            <td><span className="badge">{r.envKey}</span></td>
-                            <td><span className={statusBadgeClass(r.statusKey)}>{r.statusKey}</span></td>
-                          </tr>
-                        ))}
-                      </tbody>
-                    </table>
+                  <div className="stat-label">Systems</div>
+                  <div className="stat-value">{summary?.systems ?? 0}</div>
+                </div>
+                <div className="card">
+                  <div className="stat-label">Services</div>
+                  <div className="stat-value">{summary?.services ?? 0}</div>
+                </div>
+                <div className="card">
+                  <div className="stat-label">Pending QA</div>
+                  <div className="stat-value" style={{ color: 'var(--primary)' }}>
+                    {summary?.pendingQaReviews ?? 0}
                   </div>
                 </div>
-
                 <div className="card">
-                  <div className="card-header">
-                    <h2 className="card-title">Recent Audit Activity</h2>
-                    <button type="button" className="btn btn-sm" onClick={() => setTab('governance')}>
-                      View All
-                    </button>
-                  </div>
-                  <div className="table-wrap">
-                    <table>
-                      <thead>
-                        <tr>
-                          <th>Action</th>
-                          <th>Actor</th>
-                          <th>Entity</th>
-                        </tr>
-                      </thead>
-                      <tbody>
-                        {auditLogs.slice(0, 6).map((a) => (
-                          <tr key={a.id}>
-                            <td className="mono">{a.action}</td>
-                            <td>{a.actorEmail}</td>
-                            <td className="muted">{a.entityType}</td>
-                          </tr>
-                        ))}
-                      </tbody>
-                    </table>
+                  <div className="stat-label">Prod Approvals</div>
+                  <div className="stat-value" style={{ color: 'var(--warning)' }}>
+                    {summary?.pendingApprovals ?? 0}
                   </div>
                 </div>
-              </div>
+                <div className="card">
+                  <div className="stat-label">Deployments</div>
+                  <div className="stat-value">{summary?.deployments ?? 0}</div>
+                </div>
+                <div className="card">
+                  <div className="stat-label">Audit Events</div>
+                  <div className="stat-value">{summary?.auditLogs ?? 0}</div>
+                </div>
+              </section>
             </>
           )}
 
-          {tab === 'catalog' && (
+          {tab === 'catalog' && canAccessTab('catalog') && (
             <>
               <div className="card">
                 <div className="card-header">
@@ -944,7 +974,7 @@ export function App() {
             const filteredReleases = releaseStatusFilter === 'all'
               ? releases
               : releases.filter((r) => r.statusKey === releaseStatusFilter);
-            const selectedRelease = releases.find((r) => r.id === selectedReleaseId) ?? null;
+            const selectedRelease = releases.find((r) => r.id === selectedReleaseId || r.releaseKey === selectedReleaseId) ?? null;
             const isQaOnly = Boolean(
               currentUser &&
                 !currentUser.access.isSysAdmin &&
@@ -957,7 +987,7 @@ export function App() {
                 <div className="card">
                   <div className="card-header">
                     <div className="row">
-                      <button type="button" className="btn btn-sm" onClick={() => setReleaseView('list')}>
+                      <button type="button" className="btn btn-sm" onClick={() => navigate({ page: 'releases' })}>
                         ← Back to Releases
                       </button>
                       <h2 className="card-title">Create Release</h2>
@@ -998,7 +1028,7 @@ export function App() {
                     </div>
                     <div className="row" style={{ marginTop: 18 }}>
                       <button type="submit" className="btn btn-primary" disabled={isQaOnly}>Create Release</button>
-                      <button type="button" className="btn" onClick={() => setReleaseView('list')}>Cancel</button>
+                      <button type="button" className="btn" onClick={() => navigate({ page: 'releases' })}>Cancel</button>
                       {isQaOnly && <span className="muted">Your current role (QA) cannot create releases.</span>}
                     </div>
                   </form>
@@ -1010,12 +1040,13 @@ export function App() {
               return (
                 <>
                   <div className="row" style={{ justifyContent: 'space-between' }}>
-                    <button type="button" className="btn btn-sm" onClick={() => setReleaseView('list')}>
+                    <button type="button" className="btn btn-sm" onClick={() => navigate({ page: 'releases' })}>
                       ← Back to Releases
                     </button>
                     <div className="row">
                       <span className="mono" style={{ fontWeight: 700, color: 'var(--primary)' }}>{selectedRelease.releaseKey}</span>
                       <span className={statusBadgeClass(selectedRelease.statusKey)}>{selectedRelease.statusKey}</span>
+                      <button type="button" className="btn btn-sm" onClick={copyCurrentUrl}>Copy Link</button>
                     </div>
                   </div>
 
@@ -1187,7 +1218,7 @@ export function App() {
                     className="btn btn-primary"
                     disabled={isQaOnly}
                     title={isQaOnly ? 'QA role cannot create releases' : 'Create a new release'}
-                    onClick={() => setReleaseView('create')}
+                    onClick={() => navigate({ page: 'release-new' })}
                   >
                     + Create Release
                   </button>
@@ -1219,10 +1250,7 @@ export function App() {
                         <tr
                           key={rel.id}
                           className="ticket-row"
-                          onClick={() => {
-                            setSelectedReleaseId(rel.id);
-                            setReleaseView('detail');
-                          }}
+                          onClick={() => navigate({ page: 'release-detail', key: rel.releaseKey })}
                         >
                           <td className="mono" style={{ fontWeight: 700, color: 'var(--primary)' }}>{rel.releaseKey}</td>
                           <td>
@@ -1256,6 +1284,7 @@ export function App() {
               <div className="card">
                 <div className="card-header">
                   <h2 className="card-title">Add / Update Environment Variable</h2>
+                  <button type="button" className="btn btn-sm" onClick={copyCurrentUrl}>Copy Link</button>
                 </div>
                 <form className="form-grid" onSubmit={handleUpsertEnvVar}>
                   <div className="field">
@@ -1265,8 +1294,12 @@ export function App() {
                       value={cfgScope}
                       onChange={(e) => {
                         const s = e.target.value as 'system' | 'service';
+                        const nextId = s === 'system' ? (systems[0]?.id ?? '') : (services[0]?.id ?? '');
                         setCfgScope(s);
-                        setCfgScopeId(s === 'system' ? (systems[0]?.id ?? '') : (services[0]?.id ?? ''));
+                        setCfgScopeId(nextId);
+                        if (nextId) {
+                          navigate({ page: 'config-detail', scope: s, scopeId: nextId, envKey: cfgEnvKey }, true);
+                        }
                       }}
                     >
                       <option value="system">system (default)</option>
@@ -1275,7 +1308,16 @@ export function App() {
                   </div>
                   <div className="field">
                     <label>Target</label>
-                    <select className="select" value={cfgScopeId} onChange={(e) => setCfgScopeId(e.target.value)}>
+                    <select
+                      className="select"
+                      value={cfgScopeId}
+                      onChange={(e) => {
+                        const nextId = e.target.value;
+                        setCfgScopeId(nextId);
+                        navigate({ page: 'config-detail', scope: cfgScope, scopeId: nextId, envKey: cfgEnvKey }, true);
+                        if (cfgScope === 'service') loadResolvedEnv(nextId, cfgEnvKey);
+                      }}
+                    >
                       {(cfgScope === 'system' ? systems : services).map((item) => (
                         <option key={item.id} value={item.id}>{item.name}</option>
                       ))}
@@ -1283,7 +1325,16 @@ export function App() {
                   </div>
                   <div className="field">
                     <label>Environment</label>
-                    <select className="select" value={cfgEnvKey} onChange={(e) => { setCfgEnvKey(e.target.value); if (cfgScope === 'service') loadResolvedEnv(cfgScopeId, e.target.value); }}>
+                    <select
+                      className="select"
+                      value={cfgEnvKey}
+                      onChange={(e) => {
+                        const nextEnv = e.target.value;
+                        setCfgEnvKey(nextEnv);
+                        navigate({ page: 'config-detail', scope: cfgScope, scopeId: cfgScopeId, envKey: nextEnv }, true);
+                        if (cfgScope === 'service') loadResolvedEnv(cfgScopeId, nextEnv);
+                      }}
+                    >
                       {environments.map((ev) => <option key={ev.key} value={ev.key}>{ev.key}</option>)}
                     </select>
                   </div>
@@ -1323,12 +1374,16 @@ export function App() {
                       </thead>
                       <tbody>
                         {envVars.map((ev) => (
-                          <tr key={ev.id}>
+                          <tr
+                            key={ev.id}
+                            className="ticket-row"
+                            onClick={() => navigate({ page: 'config-detail', scope: ev.scope, scopeId: ev.scopeId, envKey: ev.envKey })}
+                          >
                             <td className="mono">{ev.key}</td>
                             <td className="mono">{ev.value}</td>
                             <td><span className="badge">{ev.scope}</span></td>
                             <td>{ev.envKey}</td>
-                            <td>
+                            <td onClick={(e) => e.stopPropagation()}>
                               <button type="button" className="btn btn-sm btn-danger" onClick={() => handleDeleteEnvVar(ev.id)}>Delete</button>
                             </td>
                           </tr>
@@ -1342,7 +1397,16 @@ export function App() {
                   <div className="card-header">
                     <h2 className="card-title">Resolved Inheritance Preview</h2>
                     <div className="row">
-                      <select className="select" style={{ width: 'auto' }} onChange={(e) => loadResolvedEnv(e.target.value, cfgEnvKey)} defaultValue="svc-checkout-api">
+                      <select
+                        className="select"
+                        style={{ width: 'auto' }}
+                        value={cfgScope === 'service' ? cfgScopeId : (services[0]?.id ?? '')}
+                        onChange={(e) => {
+                          const svcId = e.target.value;
+                          navigate({ page: 'config-detail', scope: 'service', scopeId: svcId, envKey: cfgEnvKey });
+                          loadResolvedEnv(svcId, cfgEnvKey);
+                        }}
+                      >
                         {services.map((s) => <option key={s.id} value={s.id}>{s.slug}</option>)}
                       </select>
                       <span className="badge">{cfgEnvKey}</span>
@@ -1377,7 +1441,7 @@ export function App() {
             </>
           )}
 
-          {tab === 'workflows' && (
+          {tab === 'workflows' && canAccessTab('workflows') && (
             <>
               {workflows.map((wf) => (
                 <WorkflowEditor
@@ -1399,79 +1463,35 @@ export function App() {
             </>
           )}
 
-          {tab === 'governance' && (
+          {tab === 'governance' && canAccessTab('governance') && (
             <>
-              <div className="grid-2">
-                <div className="card">
-                  <div className="card-header">
-                    <h2 className="card-title">RBAC Roles &amp; Permissions</h2>
-                  </div>
-                  <div className="table-wrap">
-                    <table>
-                      <thead>
-                        <tr>
-                          <th>Role</th>
-                          <th>Scope</th>
-                          <th>Permissions</th>
-                        </tr>
-                      </thead>
-                      <tbody>
-                        {roles.map((r) => (
-                          <tr key={r.id}>
-                            <td><strong>{r.name}</strong><div className="muted">{r.description}</div></td>
-                            <td><span className="badge">{r.scope}</span></td>
-                            <td>
-                              <div className="row">
-                                {r.permissions.map((p) => <span key={p.id} className="badge badge-primary mono">{p.permission}</span>)}
-                              </div>
-                            </td>
-                          </tr>
-                        ))}
-                      </tbody>
-                    </table>
-                  </div>
+              <div className="card">
+                <div className="card-header">
+                  <h2 className="card-title">RBAC Roles &amp; Permissions</h2>
                 </div>
-
-                <div className="card">
-                  <div className="card-header">
-                    <h2 className="card-title">Pluggable Integrations</h2>
-                  </div>
-                  <form className="form-grid" onSubmit={handleCreateIntegration} style={{ marginBottom: 12 }}>
-                    <div className="field">
-                      <label>Kind</label>
-                      <select className="select" value={newIntg.kind} onChange={(e) => setNewIntg({ ...newIntg, kind: e.target.value })}>
-                        <option value="repo">repo</option>
-                        <option value="deploy">deploy</option>
-                        <option value="notifier">notifier</option>
-                      </select>
-                    </div>
-                    <div className="field">
-                      <label>Name</label>
-                      <input className="input" placeholder="Slack #releases" value={newIntg.name} onChange={(e) => setNewIntg({ ...newIntg, name: e.target.value })} required />
-                    </div>
-                    <div className="field">
-                      <label>Webhook URL (optional)</label>
-                      <input className="input" placeholder="https://hooks.example.com/..." value={newIntg.webhookUrl} onChange={(e) => setNewIntg({ ...newIntg, webhookUrl: e.target.value })} />
-                    </div>
-                    <button type="submit" className="btn btn-primary">Add</button>
-                  </form>
-                  <div className="table-wrap">
-                    <table>
-                      <thead>
-                        <tr><th>Name</th><th>Kind</th><th>Provider</th><th>Status</th></tr>
-                      </thead>
-                      <tbody>
-                        {integrations.map((i) => (
-                          <tr key={i.id}>
-                            <td>{i.name}</td>
-                            <td><span className="badge">{i.kind}</span></td>
-                            <td className="mono">{i.provider}</td>
-                            <td><span className={i.enabled ? 'badge badge-success' : 'badge'}>{i.enabled ? 'enabled' : 'disabled'}</span></td>
-                          </tr>
-                        ))}
-                      </tbody>
-                    </table>
-                  </div>
+                <div className="table-wrap">
+                  <table>
+                    <thead>
+                      <tr>
+                        <th>Role</th>
+                        <th>Scope</th>
+                        <th>Permissions</th>
+                      </tr>
+                    </thead>
+                    <tbody>
+                      {roles.map((r) => (
+                        <tr key={r.id}>
+                          <td><strong>{r.name}</strong><div className="muted">{r.description}</div></td>
+                          <td><span className="badge">{r.scope}</span></td>
+                          <td>
+                            <div className="row">
+                              {r.permissions.map((p) => <span key={p.id} className="badge badge-primary mono">{p.permission}</span>)}
+                            </div>
+                          </td>
+                        </tr>
+                      ))}
+                    </tbody>
+                  </table>
                 </div>
               </div>
 

@@ -1,120 +1,1527 @@
 import { Hono } from 'hono';
 import {
+  addSystemMemberSchema,
   checkPermission,
+  createEnvironmentSchema,
+  createIntegrationSchema,
   createReleaseSchema,
+  createRoleSchema,
   createServiceSchema,
   createSystemSchema,
+  createWorkflowSchema,
+  createWorkflowStatusSchema,
+  createWorkflowTransitionSchema,
   evaluateCondition,
+  loginSchema,
+  mergeEnvVars,
+  redactEnvVars,
+  registerSchema,
+  transitionReleaseSchema,
+  updateIntegrationSchema,
+  updateServiceSchema,
+  updateSystemSchema,
+  upsertEnvVarSchema,
+  type RuleAction,
   type RuleCondition,
   type RuleContext,
 } from '@fluxa/shared';
-import { SimulatedDeployProvider, SimulatedRepoProvider } from '@fluxa/providers';
+import {
+  ConsoleNotifierProvider,
+  GitHubRepoProvider,
+  SimulatedDeployProvider,
+  SimulatedRepoProvider,
+  WebhookDeployProvider,
+  WebhookNotifierProvider,
+} from '@fluxa/providers';
+import { hashPassword, signJwt, verifyJwt, verifyPassword } from './auth';
+import {
+  DEFAULT_DEV_ENCRYPTION_KEY,
+  DEFAULT_DEV_JWT_SECRET,
+  createFluxaStore,
+  type FluxaStore,
+  type PersistenceHook,
+} from './store';
 import type { FluxaEnv } from './types';
 
-const app = new Hono<{ Bindings: FluxaEnv }>();
+export interface CreateAppOptions {
+  persistence?: PersistenceHook;
+  encryptionKey?: string;
+  jwtSecret?: string;
+  r2?: R2Bucket;
+}
 
-const repoProvider = new SimulatedRepoProvider();
-const deployProvider = new SimulatedDeployProvider();
+interface Actor {
+  id: string;
+  email: string;
+  displayName: string;
+}
 
-// Structured JSON request logging middleware
-app.use('*', async (c, next) => {
-  const start = Date.now();
-  await next();
-  console.log(
-    JSON.stringify({
-      service: 'fluxa-api',
-      method: c.req.method,
-      path: c.req.path,
-      status: c.res.status,
-      durationMs: Date.now() - start,
-    }),
-  );
-});
+type AppVariables = {
+  store: FluxaStore;
+  actor: Actor | null;
+  jwtSecret: string;
+};
 
-app.get('/api/health', (c) => {
-  return c.json({
-    ok: true,
-    service: 'fluxa-api',
-    environment: c.env?.ENVIRONMENT ?? 'development',
-    timestamp: new Date().toISOString(),
+const simRepo = new SimulatedRepoProvider();
+const simDeploy = new SimulatedDeployProvider();
+const consoleNotifier = new ConsoleNotifierProvider();
+
+function safeJsonParse<T>(raw: string | null | undefined, fallback: T): T {
+  if (!raw) return fallback;
+  try {
+    return JSON.parse(raw) as T;
+  } catch {
+    return fallback;
+  }
+}
+
+export function createApp(options?: CreateAppOptions) {
+  const app = new Hono<{ Bindings: FluxaEnv; Variables: AppVariables }>();
+  let storePromise: Promise<FluxaStore> | null = null;
+
+  const getStore = (env?: FluxaEnv) => {
+    if (!storePromise) {
+      storePromise = createFluxaStore({
+        persistence: options?.persistence,
+        encryptionKey: options?.encryptionKey ?? env?.ENCRYPTION_KEY ?? DEFAULT_DEV_ENCRYPTION_KEY,
+        r2: options?.r2 ?? env?.ARTIFACTS,
+      });
+    }
+    return storePromise;
+  };
+
+  // Structured JSON logging & store/auth hydration
+  app.use('*', async (c, next) => {
+    const start = Date.now();
+    const store = await getStore(c.env);
+    const jwtSecret = options?.jwtSecret ?? c.env?.JWT_SECRET ?? DEFAULT_DEV_JWT_SECRET;
+    c.set('store', store);
+    c.set('jwtSecret', jwtSecret);
+
+    const authHeader = c.req.header('authorization') ?? '';
+    let actor: Actor | null = null;
+    if (authHeader.startsWith('Bearer ')) {
+      const token = authHeader.slice(7).trim();
+      const payload = await verifyJwt(token, jwtSecret);
+      if (payload) {
+        actor = { id: payload.sub, email: payload.email, displayName: payload.displayName };
+      }
+    }
+    c.set('actor', actor);
+
+    await next();
+    console.log(
+      JSON.stringify({
+        service: 'fluxa-api',
+        method: c.req.method,
+        path: c.req.path,
+        status: c.res.status,
+        durationMs: Date.now() - start,
+      }),
+    );
   });
-});
 
-// Service Catalog stubs (wire to Drizzle D1 once database is provisioned)
-app.post('/api/systems', async (c) => {
-  const body = await c.req.json();
-  const parsed = createSystemSchema.safeParse(body);
-  if (!parsed.success) {
-    return c.json({ error: 'Invalid payload', issues: parsed.error.issues }, 400);
+  // Helper to resolve effective env vars for a service + environment
+  async function resolveServiceEnv(store: FluxaStore, serviceId: string, envKey: string) {
+    const service = store.state.services.find((s) => s.id === serviceId);
+    if (!service) return [];
+    const entries = [];
+    for (const ev of store.state.envVars) {
+      if (ev.envKey !== envKey) continue;
+      const matchesSystem = ev.scope === 'system' && ev.scopeId === service.systemId;
+      const matchesService = ev.scope === 'service' && ev.scopeId === service.id;
+      if (!matchesSystem && !matchesService) continue;
+      const value = await store.decryptValue(ev.valueEncrypted);
+      entries.push({
+        scope: ev.scope,
+        envKey: ev.envKey,
+        key: ev.key,
+        value,
+        isSecret: ev.isSecret,
+      });
+    }
+    return mergeEnvVars(entries, envKey);
   }
-  return c.json({ id: crypto.randomUUID(), ...parsed.data }, 201);
-});
 
-app.post('/api/services', async (c) => {
-  const body = await c.req.json();
-  const parsed = createServiceSchema.safeParse(body);
-  if (!parsed.success) {
-    return c.json({ error: 'Invalid payload', issues: parsed.error.issues }, 400);
+  // Execute deployment for a single release item
+  async function executeItemDeploy(
+    store: FluxaStore,
+    releaseId: string,
+    serviceId: string,
+    envKey: string,
+    version: string,
+    operatorEmail: string,
+    isRollback = false,
+  ) {
+    const service = store.state.services.find((s) => s.id === serviceId);
+    if (!service) throw new Error(`Service not found: ${serviceId}`);
+
+    const resolvedVars = await resolveServiceEnv(store, serviceId, envKey);
+    const envRecord: Record<string, string> = {};
+    for (const v of resolvedVars) {
+      envRecord[v.key] = v.value;
+    }
+
+    const deploymentId = crypto.randomUUID();
+    const snapshotKey = `snapshots/${service.slug}/${envKey}/${deploymentId}.json`;
+    const logKey = `logs/${service.slug}/${envKey}/${deploymentId}.log`;
+
+    // Store immutable redacted snapshot in R2 / artifacts store
+    await store.putArtifact(
+      snapshotKey,
+      JSON.stringify(
+        {
+          deploymentId,
+          releaseId,
+          serviceSlug: service.slug,
+          envKey,
+          version,
+          isRollback,
+          capturedAt: new Date().toISOString(),
+          envVars: redactEnvVars(resolvedVars),
+        },
+        null,
+        2,
+      ),
+    );
+
+    const deployConfig = safeJsonParse<{ deployUrl?: string; rollbackUrl?: string; healthUrl?: string; authHeader?: string }>(
+      service.deployConfigJson,
+      {},
+    );
+    const provider =
+      service.deployProvider === 'webhook' && deployConfig.deployUrl
+        ? new WebhookDeployProvider({
+            deployUrl: deployConfig.deployUrl,
+            rollbackUrl: deployConfig.rollbackUrl,
+            healthUrl: deployConfig.healthUrl,
+            authHeader: deployConfig.authHeader,
+          })
+        : simDeploy;
+
+    const startedAt = Date.now();
+    const result = isRollback
+      ? await provider.rollback({
+          deploymentId,
+          serviceSlug: service.slug,
+          envKey,
+          version,
+          targetVersion: version,
+          envVars: envRecord,
+        })
+      : await provider.deploy({
+          deploymentId,
+          serviceSlug: service.slug,
+          envKey,
+          version,
+          envVars: envRecord,
+        });
+    const finishedAt = Date.now();
+
+    await store.putArtifact(logKey, result.logs.join('\n'));
+
+    const run = {
+      id: deploymentId,
+      releaseId,
+      serviceId,
+      envKey,
+      version,
+      status: (isRollback ? (result.status === 'succeeded' ? 'rolled_back' : 'failed') : result.status) as
+        | 'succeeded'
+        | 'failed'
+        | 'rolled_back',
+      snapshotR2Key: snapshotKey,
+      logR2Key: logKey,
+      workflowInstanceId: `wf-inst-${deploymentId.slice(0, 8)}`,
+      operatorEmail,
+      startedAt,
+      finishedAt,
+    };
+    store.state.deploymentRuns.unshift(run);
+
+    // Update active version on success
+    if (result.status === 'succeeded') {
+      const existing = store.state.serviceEnvStates.find((st) => st.serviceId === serviceId && st.envKey === envKey);
+      if (existing) {
+        existing.activeVersion = version;
+        existing.lastDeployedAt = finishedAt;
+        existing.healthStatus = 'healthy';
+      } else {
+        store.state.serviceEnvStates.push({
+          id: crypto.randomUUID(),
+          serviceId,
+          envKey,
+          activeVersion: version,
+          lastDeployedAt: finishedAt,
+          healthStatus: 'healthy',
+        });
+      }
+    }
+
+    store.recordAudit({
+      entityType: 'deployment',
+      entityId: deploymentId,
+      action: isRollback ? 'deploy:rollback' : `deploy:${result.status}`,
+      actorEmail: operatorEmail,
+      beforeJson: null,
+      afterJson: JSON.stringify({ releaseId, serviceSlug: service.slug, envKey, version, status: run.status }),
+    });
+
+    return { run, logs: result.logs };
   }
-  return c.json({ id: crypto.randomUUID(), ...parsed.data }, 201);
-});
 
-app.get('/api/services/:slug/tags', async (c) => {
-  const slug = c.req.param('slug');
-  const tags = await repoProvider.listTags(`https://github.com/fluxa-demo/${slug}`);
-  return c.json({ slug, provider: repoProvider.name, tags });
-});
-
-// Release & Rule DSL preview endpoint
-app.post('/api/releases', async (c) => {
-  const body = await c.req.json();
-  const parsed = createReleaseSchema.safeParse(body);
-  if (!parsed.success) {
-    return c.json({ error: 'Invalid payload', issues: parsed.error.issues }, 400);
-  }
-  return c.json(
-    {
+  async function dispatchNotification(store: FluxaStore, title: string, body: string, recipients: string[], channel: string) {
+    store.state.notifications.unshift({
       id: crypto.randomUUID(),
-      releaseKey: `REL-${Math.floor(100 + Math.random() * 900)}`,
-      statusKey: 'draft',
-      ...parsed.data,
-    },
-    201,
-  );
-});
+      title,
+      body,
+      recipients,
+      channel,
+      createdAt: Date.now(),
+    });
+    if (store.state.notifications.length > 100) {
+      store.state.notifications.length = 100;
+    }
+    await consoleNotifier.send({ title, body, recipients });
 
-app.post('/api/rules/evaluate', async (c) => {
-  const body = (await c.req.json()) as {
-    condition: RuleCondition | null;
-    context: RuleContext;
-    requiredPermission?: string;
-  };
-  const allowedByRule = evaluateCondition(body.condition, body.context);
-  const allowedByRbac = body.requiredPermission
-    ? checkPermission(body.requiredPermission, {
-        isSysAdmin: body.context.isSysAdmin,
-        permissions: ['*'],
-        isSystemMember: true,
-      })
-    : true;
-  return c.json({ allowed: allowedByRule && allowedByRbac, allowedByRule, allowedByRbac });
-});
+    // Deliver to any enabled webhook notifier integration
+    for (const intg of store.state.integrations) {
+      if (intg.kind !== 'notifier' || !intg.enabled || intg.provider === 'simulated') continue;
+      try {
+        const cfg = safeJsonParse<{ webhookUrl?: string; authHeader?: string }>(
+          await store.decryptValue(intg.configEncryptedJson),
+          {},
+        );
+        if (cfg.webhookUrl) {
+          const wh = new WebhookNotifierProvider(cfg.webhookUrl, cfg.authHeader);
+          await wh.send({ title, body, recipients });
+        }
+      } catch {
+        // Non-fatal notifier error
+      }
+    }
+  }
 
-// Simulated deploy dry-run endpoint demonstrating the provider contract
-app.post('/api/deployments/simulate', async (c) => {
-  const body = (await c.req.json()) as {
-    serviceSlug: string;
-    envKey: string;
-    version: string;
-  };
-  const result = await deployProvider.deploy({
-    deploymentId: crypto.randomUUID(),
-    serviceSlug: body.serviceSlug,
-    envKey: body.envKey,
-    version: body.version,
-    envVars: { LOG_LEVEL: 'info' },
+  function requireActor(c: { get: (k: 'actor') => Actor | null }) {
+    const actor = c.get('actor');
+    if (!actor) return null;
+    return actor;
+  }
+
+  // -------------------------------------------------------------------------
+  // Health & Dashboard
+  // -------------------------------------------------------------------------
+
+  app.get('/api/health', (c) => {
+    return c.json({
+      ok: true,
+      service: 'fluxa-api',
+      environment: c.env?.ENVIRONMENT ?? 'development',
+      timestamp: new Date().toISOString(),
+    });
   });
-  return c.json(result);
-});
 
+  app.get('/api/dashboard/summary', (c) => {
+    const { state } = c.get('store');
+    return c.json({
+      systems: state.systems.length,
+      services: state.services.length,
+      environments: state.environments.length,
+      releases: state.releases.length,
+      pendingApprovals: state.releases.filter((r) => r.statusKey === 'pending_approval').length,
+      deployments: state.deploymentRuns.length,
+      succeededDeployments: state.deploymentRuns.filter((d) => d.status === 'succeeded' || d.status === 'rolled_back').length,
+      auditLogs: state.auditLogs.length,
+      recentReleases: state.releases.slice(0, 5),
+      recentAuditLogs: state.auditLogs.slice(0, 8),
+    });
+  });
+
+  // -------------------------------------------------------------------------
+  // Auth
+  // -------------------------------------------------------------------------
+
+  app.get('/api/auth/demo-users', (c) => {
+    const store = c.get('store');
+    const users = store.state.users
+      .filter((u) => u.authSource === 'demo')
+      .map((u) => ({
+        id: u.id,
+        email: u.email,
+        displayName: u.displayName,
+        access: store.getUserPermissions(u.email),
+      }));
+    return c.json({ users });
+  });
+
+  app.post('/api/auth/demo-login', async (c) => {
+    const body = (await c.req.json()) as { email?: string };
+    const email = (body.email ?? '').toLowerCase();
+    const store = c.get('store');
+    const user = store.state.users.find((u) => u.email.toLowerCase() === email && u.authSource === 'demo');
+    if (!user) {
+      return c.json({ error: 'Demo user not found' }, 404);
+    }
+    const token = await signJwt({ sub: user.id, email: user.email, displayName: user.displayName }, c.get('jwtSecret'));
+    return c.json({
+      token,
+      user: {
+        id: user.id,
+        email: user.email,
+        displayName: user.displayName,
+        authSource: user.authSource,
+        access: store.getUserPermissions(user.email),
+      },
+    });
+  });
+
+  app.post('/api/auth/register', async (c) => {
+    const body = await c.req.json();
+    const parsed = registerSchema.safeParse(body);
+    if (!parsed.success) {
+      return c.json({ error: 'Invalid payload', issues: parsed.error.issues }, 400);
+    }
+    const store = c.get('store');
+    const email = parsed.data.email.toLowerCase();
+    if (store.state.users.some((u) => u.email.toLowerCase() === email)) {
+      return c.json({ error: 'Email already registered' }, 409);
+    }
+    const user = {
+      id: crypto.randomUUID(),
+      email,
+      displayName: parsed.data.displayName,
+      passwordHash: await hashPassword(parsed.data.password),
+      authSource: 'local' as const,
+      createdAt: Date.now(),
+    };
+    store.state.users.push(user);
+    // Grant developer role in existing systems so new accounts can explore self-service
+    for (const sys of store.state.systems) {
+      store.state.systemMembers.push({
+        id: crypto.randomUUID(),
+        systemId: sys.id,
+        userEmail: user.email,
+        roleId: 'role-developer',
+      });
+    }
+    store.recordAudit({
+      entityType: 'user',
+      entityId: user.id,
+      action: 'auth:register',
+      actorEmail: user.email,
+      beforeJson: null,
+      afterJson: JSON.stringify({ email: user.email, displayName: user.displayName }),
+    });
+    await store.persist();
+    const token = await signJwt({ sub: user.id, email: user.email, displayName: user.displayName }, c.get('jwtSecret'));
+    return c.json(
+      {
+        token,
+        user: {
+          id: user.id,
+          email: user.email,
+          displayName: user.displayName,
+          authSource: user.authSource,
+          access: store.getUserPermissions(user.email),
+        },
+      },
+      201,
+    );
+  });
+
+  app.post('/api/auth/login', async (c) => {
+    const body = await c.req.json();
+    const parsed = loginSchema.safeParse(body);
+    if (!parsed.success) {
+      return c.json({ error: 'Invalid payload', issues: parsed.error.issues }, 400);
+    }
+    const store = c.get('store');
+    const user = store.state.users.find((u) => u.email.toLowerCase() === parsed.data.email.toLowerCase());
+    if (!user) {
+      return c.json({ error: 'Invalid email or password' }, 401);
+    }
+    if (user.authSource === 'demo') {
+      if (parsed.data.password !== 'fluxa-demo') {
+        return c.json({ error: 'Invalid email or password' }, 401);
+      }
+    } else if (!user.passwordHash || !(await verifyPassword(parsed.data.password, user.passwordHash))) {
+      return c.json({ error: 'Invalid email or password' }, 401);
+    }
+    const token = await signJwt({ sub: user.id, email: user.email, displayName: user.displayName }, c.get('jwtSecret'));
+    return c.json({
+      token,
+      user: {
+        id: user.id,
+        email: user.email,
+        displayName: user.displayName,
+        authSource: user.authSource,
+        access: store.getUserPermissions(user.email),
+      },
+    });
+  });
+
+  app.get('/api/auth/me', (c) => {
+    const actor = requireActor(c);
+    if (!actor) return c.json({ error: 'Unauthorized' }, 401);
+    const store = c.get('store');
+    return c.json({
+      user: {
+        ...actor,
+        access: store.getUserPermissions(actor.email),
+      },
+    });
+  });
+
+  // -------------------------------------------------------------------------
+  // Users, Roles & Permissions
+  // -------------------------------------------------------------------------
+
+  app.get('/api/users', (c) => {
+    const store = c.get('store');
+    return c.json({
+      users: store.state.users.map((u) => ({
+        id: u.id,
+        email: u.email,
+        displayName: u.displayName,
+        authSource: u.authSource,
+        createdAt: u.createdAt,
+        access: store.getUserPermissions(u.email),
+      })),
+    });
+  });
+
+  app.get('/api/permissions', (c) => {
+    return c.json({ permissions: c.get('store').state.permissions });
+  });
+
+  app.get('/api/roles', (c) => {
+    const { state } = c.get('store');
+    const permById = new Map(state.permissions.map((p) => [p.id, p]));
+    return c.json({
+      roles: state.roles.map((r) => ({
+        ...r,
+        permissions: r.permissionIds.map((pid) => permById.get(pid)).filter(Boolean),
+      })),
+    });
+  });
+
+  app.post('/api/roles', async (c) => {
+    const actor = requireActor(c);
+    if (!actor) return c.json({ error: 'Unauthorized' }, 401);
+    const store = c.get('store');
+    if (!store.getUserPermissions(actor.email).isSysAdmin) {
+      return c.json({ error: 'Forbidden: sys_admin required' }, 403);
+    }
+    const parsed = createRoleSchema.safeParse(await c.req.json());
+    if (!parsed.success) return c.json({ error: 'Invalid payload', issues: parsed.error.issues }, 400);
+
+    const permissionIds: string[] = [];
+    for (const permStr of parsed.data.permissions) {
+      let existing = store.state.permissions.find((p) => p.permission === permStr);
+      if (!existing) {
+        existing = { id: crypto.randomUUID(), name: permStr, permission: permStr, description: '' };
+        store.state.permissions.push(existing);
+      }
+      permissionIds.push(existing.id);
+    }
+    const role = {
+      id: crypto.randomUUID(),
+      scope: parsed.data.scope,
+      name: parsed.data.name,
+      description: parsed.data.description,
+      isBuiltin: false,
+      permissionIds,
+    };
+    store.state.roles.push(role);
+    store.recordAudit({
+      entityType: 'role',
+      entityId: role.id,
+      action: 'role:create',
+      actorEmail: actor.email,
+      beforeJson: null,
+      afterJson: JSON.stringify(role),
+    });
+    await store.persist();
+    return c.json(role, 201);
+  });
+
+  // -------------------------------------------------------------------------
+  // Environments
+  // -------------------------------------------------------------------------
+
+  app.get('/api/environments', (c) => {
+    const envs = [...c.get('store').state.environments].sort((a, b) => a.sortOrder - b.sortOrder);
+    return c.json({ environments: envs });
+  });
+
+  app.post('/api/environments', async (c) => {
+    const actor = requireActor(c);
+    if (!actor) return c.json({ error: 'Unauthorized' }, 401);
+    const store = c.get('store');
+    const parsed = createEnvironmentSchema.safeParse(await c.req.json());
+    if (!parsed.success) return c.json({ error: 'Invalid payload', issues: parsed.error.issues }, 400);
+    if (store.state.environments.some((e) => e.key === parsed.data.key)) {
+      return c.json({ error: 'Environment key already exists' }, 409);
+    }
+    const env = { id: crypto.randomUUID(), ...parsed.data };
+    store.state.environments.push(env);
+    store.recordAudit({
+      entityType: 'environment',
+      entityId: env.id,
+      action: 'environment:create',
+      actorEmail: actor.email,
+      beforeJson: null,
+      afterJson: JSON.stringify(env),
+    });
+    await store.persist();
+    return c.json(env, 201);
+  });
+
+  // -------------------------------------------------------------------------
+  // Systems & Members
+  // -------------------------------------------------------------------------
+
+  app.get('/api/systems', (c) => {
+    const { state } = c.get('store');
+    return c.json({
+      systems: state.systems.map((sys) => ({
+        ...sys,
+        serviceCount: state.services.filter((s) => s.systemId === sys.id).length,
+        members: state.systemMembers
+          .filter((m) => m.systemId === sys.id)
+          .map((m) => ({
+            ...m,
+            roleName: state.roles.find((r) => r.id === m.roleId)?.name ?? m.roleId,
+          })),
+      })),
+    });
+  });
+
+  app.get('/api/systems/:id', (c) => {
+    const id = c.req.param('id');
+    const { state } = c.get('store');
+    const sys = state.systems.find((s) => s.id === id);
+    if (!sys) return c.json({ error: 'System not found' }, 404);
+    return c.json({
+      ...sys,
+      services: state.services.filter((s) => s.systemId === sys.id),
+      members: state.systemMembers
+        .filter((m) => m.systemId === sys.id)
+        .map((m) => ({
+          ...m,
+          roleName: state.roles.find((r) => r.id === m.roleId)?.name ?? m.roleId,
+        })),
+    });
+  });
+
+  app.post('/api/systems', async (c) => {
+    const actor = requireActor(c);
+    if (!actor) return c.json({ error: 'Unauthorized' }, 401);
+    const parsed = createSystemSchema.safeParse(await c.req.json());
+    if (!parsed.success) {
+      return c.json({ error: 'Invalid payload', issues: parsed.error.issues }, 400);
+    }
+    const store = c.get('store');
+    if (store.state.systems.some((s) => s.code === parsed.data.code)) {
+      return c.json({ error: 'System code already exists' }, 409);
+    }
+    const sys = { id: crypto.randomUUID(), ...parsed.data, createdAt: Date.now() };
+    store.state.systems.push(sys);
+    store.state.systemMembers.push({
+      id: crypto.randomUUID(),
+      systemId: sys.id,
+      userEmail: actor.email,
+      roleId: 'role-tech-lead',
+    });
+    store.recordAudit({
+      entityType: 'system',
+      entityId: sys.id,
+      action: 'system:create',
+      actorEmail: actor.email,
+      beforeJson: null,
+      afterJson: JSON.stringify(sys),
+    });
+    await store.persist();
+    return c.json(sys, 201);
+  });
+
+  app.patch('/api/systems/:id', async (c) => {
+    const actor = requireActor(c);
+    if (!actor) return c.json({ error: 'Unauthorized' }, 401);
+    const store = c.get('store');
+    const sys = store.state.systems.find((s) => s.id === c.req.param('id'));
+    if (!sys) return c.json({ error: 'System not found' }, 404);
+    const parsed = updateSystemSchema.safeParse(await c.req.json());
+    if (!parsed.success) return c.json({ error: 'Invalid payload', issues: parsed.error.issues }, 400);
+    const before = { ...sys };
+    Object.assign(sys, parsed.data);
+    store.recordAudit({
+      entityType: 'system',
+      entityId: sys.id,
+      action: 'system:update',
+      actorEmail: actor.email,
+      beforeJson: JSON.stringify(before),
+      afterJson: JSON.stringify(sys),
+    });
+    await store.persist();
+    return c.json(sys);
+  });
+
+  app.post('/api/systems/:id/members', async (c) => {
+    const actor = requireActor(c);
+    if (!actor) return c.json({ error: 'Unauthorized' }, 401);
+    const store = c.get('store');
+    const sys = store.state.systems.find((s) => s.id === c.req.param('id'));
+    if (!sys) return c.json({ error: 'System not found' }, 404);
+    const access = store.getUserPermissions(actor.email, sys.id);
+    if (!checkPermission('system:members', access)) {
+      return c.json({ error: 'Forbidden: requires system:* permission' }, 403);
+    }
+    const parsed = addSystemMemberSchema.safeParse(await c.req.json());
+    if (!parsed.success) return c.json({ error: 'Invalid payload', issues: parsed.error.issues }, 400);
+    const exists = store.state.systemMembers.find(
+      (m) => m.systemId === sys.id && m.userEmail.toLowerCase() === parsed.data.userEmail.toLowerCase() && m.roleId === parsed.data.roleId,
+    );
+    if (exists) return c.json(exists);
+    const member = { id: crypto.randomUUID(), systemId: sys.id, ...parsed.data };
+    store.state.systemMembers.push(member);
+    store.recordAudit({
+      entityType: 'system',
+      entityId: sys.id,
+      action: 'system:member_add',
+      actorEmail: actor.email,
+      beforeJson: null,
+      afterJson: JSON.stringify(member),
+    });
+    await store.persist();
+    return c.json(member, 201);
+  });
+
+  app.delete('/api/systems/:id/members/:memberId', async (c) => {
+    const actor = requireActor(c);
+    if (!actor) return c.json({ error: 'Unauthorized' }, 401);
+    const store = c.get('store');
+    const sysId = c.req.param('id');
+    const memberId = c.req.param('memberId');
+    const idx = store.state.systemMembers.findIndex((m) => m.id === memberId && m.systemId === sysId);
+    if (idx === -1) return c.json({ error: 'Member not found' }, 404);
+    const [removed] = store.state.systemMembers.splice(idx, 1);
+    store.recordAudit({
+      entityType: 'system',
+      entityId: sysId,
+      action: 'system:member_remove',
+      actorEmail: actor.email,
+      beforeJson: JSON.stringify(removed),
+      afterJson: null,
+    });
+    await store.persist();
+    return c.json({ ok: true });
+  });
+
+  // -------------------------------------------------------------------------
+  // Services & Tags
+  // -------------------------------------------------------------------------
+
+  app.get('/api/services', (c) => {
+    const systemId = c.req.query('systemId');
+    const { state } = c.get('store');
+    const list = state.services
+      .filter((s) => (!systemId ? true : s.systemId === systemId))
+      .map((s) => ({
+        ...s,
+        systemName: state.systems.find((sys) => sys.id === s.systemId)?.name ?? s.systemId,
+        envStates: state.serviceEnvStates.filter((st) => st.serviceId === s.id),
+      }));
+    return c.json({ services: list });
+  });
+
+  app.get('/api/services/:id', (c) => {
+    const id = c.req.param('id');
+    const { state } = c.get('store');
+    const service = state.services.find((s) => s.id === id || s.slug === id);
+    if (!service) return c.json({ error: 'Service not found' }, 404);
+    return c.json({
+      ...service,
+      system: state.systems.find((sys) => sys.id === service.systemId) ?? null,
+      envStates: state.serviceEnvStates.filter((st) => st.serviceId === service.id),
+    });
+  });
+
+  app.post('/api/services', async (c) => {
+    const actor = requireActor(c);
+    if (!actor) return c.json({ error: 'Unauthorized' }, 401);
+    const parsed = createServiceSchema.safeParse(await c.req.json());
+    if (!parsed.success) {
+      return c.json({ error: 'Invalid payload', issues: parsed.error.issues }, 400);
+    }
+    const store = c.get('store');
+    if (!store.state.systems.some((s) => s.id === parsed.data.systemId)) {
+      return c.json({ error: 'System not found' }, 404);
+    }
+    const service = { id: crypto.randomUUID(), ...parsed.data, createdAt: Date.now() };
+    store.state.services.push(service);
+    store.recordAudit({
+      entityType: 'service',
+      entityId: service.id,
+      action: 'service:create',
+      actorEmail: actor.email,
+      beforeJson: null,
+      afterJson: JSON.stringify(service),
+    });
+    await store.persist();
+    return c.json(service, 201);
+  });
+
+  app.patch('/api/services/:id', async (c) => {
+    const actor = requireActor(c);
+    if (!actor) return c.json({ error: 'Unauthorized' }, 401);
+    const store = c.get('store');
+    const service = store.state.services.find((s) => s.id === c.req.param('id'));
+    if (!service) return c.json({ error: 'Service not found' }, 404);
+    const parsed = updateServiceSchema.safeParse(await c.req.json());
+    if (!parsed.success) return c.json({ error: 'Invalid payload', issues: parsed.error.issues }, 400);
+    const before = { ...service };
+    Object.assign(service, parsed.data);
+    store.recordAudit({
+      entityType: 'service',
+      entityId: service.id,
+      action: 'service:update',
+      actorEmail: actor.email,
+      beforeJson: JSON.stringify(before),
+      afterJson: JSON.stringify(service),
+    });
+    await store.persist();
+    return c.json(service);
+  });
+
+  app.get('/api/services/:slug/tags', async (c) => {
+    const idOrSlug = c.req.param('slug');
+    const { state } = c.get('store');
+    const service = state.services.find((s) => s.id === idOrSlug || s.slug === idOrSlug);
+    const repoRef = service?.repoRef || `https://github.com/fluxa-demo/${idOrSlug}`;
+    const provider = service?.repoProvider === 'github' ? new GitHubRepoProvider() : simRepo;
+    const tags = await provider.listTags(repoRef);
+    return c.json({ slug: service?.slug ?? idOrSlug, provider: provider.name, tags });
+  });
+
+  // -------------------------------------------------------------------------
+  // Layered Config & Secrets Governance
+  // -------------------------------------------------------------------------
+
+  app.get('/api/env-vars', async (c) => {
+    const store = c.get('store');
+    const scope = c.req.query('scope');
+    const scopeId = c.req.query('scopeId');
+    const envKey = c.req.query('envKey');
+
+    const rows = [];
+    for (const ev of store.state.envVars) {
+      if (scope && ev.scope !== scope) continue;
+      if (scopeId && ev.scopeId !== scopeId) continue;
+      if (envKey && ev.envKey !== envKey) continue;
+      const value = ev.isSecret ? '********' : await store.decryptValue(ev.valueEncrypted);
+      rows.push({
+        id: ev.id,
+        scope: ev.scope,
+        scopeId: ev.scopeId,
+        envKey: ev.envKey,
+        key: ev.key,
+        value,
+        isSecret: ev.isSecret,
+        updatedBy: ev.updatedBy,
+        updatedAt: ev.updatedAt,
+      });
+    }
+    return c.json({ envVars: rows });
+  });
+
+  app.get('/api/services/:id/resolved-env', async (c) => {
+    const store = c.get('store');
+    const serviceId = c.req.param('id');
+    const envKey = c.req.query('envKey') ?? 'prod';
+    const service = store.state.services.find((s) => s.id === serviceId || s.slug === serviceId);
+    if (!service) return c.json({ error: 'Service not found' }, 404);
+    const merged = await resolveServiceEnv(store, service.id, envKey);
+    return c.json({
+      serviceId: service.id,
+      serviceSlug: service.slug,
+      envKey,
+      vars: redactEnvVars(merged),
+    });
+  });
+
+  app.post('/api/env-vars', async (c) => {
+    const actor = requireActor(c);
+    if (!actor) return c.json({ error: 'Unauthorized' }, 401);
+    const store = c.get('store');
+    const parsed = upsertEnvVarSchema.safeParse(await c.req.json());
+    if (!parsed.success) return c.json({ error: 'Invalid payload', issues: parsed.error.issues }, 400);
+
+    const { scope, scopeId, envKey, key, value, isSecret } = parsed.data;
+    const systemId =
+      scope === 'system' ? scopeId : store.state.services.find((s) => s.id === scopeId)?.systemId;
+    const access = store.getUserPermissions(actor.email, systemId);
+    if (!checkPermission('config:write', access)) {
+      return c.json({ error: 'Forbidden: requires config:write permission' }, 403);
+    }
+
+    const encrypted = await store.encryptValue(value);
+    const existing = store.state.envVars.find(
+      (ev) => ev.scope === scope && ev.scopeId === scopeId && ev.envKey === envKey && ev.key === key,
+    );
+    const now = Date.now();
+    if (existing) {
+      const before = { id: existing.id, key: existing.key, isSecret: existing.isSecret };
+      existing.valueEncrypted = encrypted;
+      existing.isSecret = isSecret;
+      existing.updatedBy = actor.email;
+      existing.updatedAt = now;
+      store.recordAudit({
+        entityType: 'env_var',
+        entityId: existing.id,
+        action: 'config:update',
+        actorEmail: actor.email,
+        beforeJson: JSON.stringify(before),
+        afterJson: JSON.stringify({ scope, scopeId, envKey, key, isSecret, value: isSecret ? '********' : value }),
+      });
+      await store.persist();
+      return c.json({
+        id: existing.id,
+        scope,
+        scopeId,
+        envKey,
+        key,
+        value: isSecret ? '********' : value,
+        isSecret,
+        updatedBy: actor.email,
+        updatedAt: now,
+      });
+    }
+
+    const item = {
+      id: crypto.randomUUID(),
+      scope,
+      scopeId,
+      envKey,
+      key,
+      valueEncrypted: encrypted,
+      isSecret,
+      updatedBy: actor.email,
+      updatedAt: now,
+    };
+    store.state.envVars.push(item);
+    store.recordAudit({
+      entityType: 'env_var',
+      entityId: item.id,
+      action: 'config:create',
+      actorEmail: actor.email,
+      beforeJson: null,
+      afterJson: JSON.stringify({ scope, scopeId, envKey, key, isSecret, value: isSecret ? '********' : value }),
+    });
+    await store.persist();
+    return c.json(
+      {
+        id: item.id,
+        scope,
+        scopeId,
+        envKey,
+        key,
+        value: isSecret ? '********' : value,
+        isSecret,
+        updatedBy: actor.email,
+        updatedAt: now,
+      },
+      201,
+    );
+  });
+
+  app.delete('/api/env-vars/:id', async (c) => {
+    const actor = requireActor(c);
+    if (!actor) return c.json({ error: 'Unauthorized' }, 401);
+    const store = c.get('store');
+    const idx = store.state.envVars.findIndex((ev) => ev.id === c.req.param('id'));
+    if (idx === -1) return c.json({ error: 'Env var not found' }, 404);
+    const target = store.state.envVars[idx]!;
+    const systemId =
+      target.scope === 'system' ? target.scopeId : store.state.services.find((s) => s.id === target.scopeId)?.systemId;
+    if (!checkPermission('config:write', store.getUserPermissions(actor.email, systemId))) {
+      return c.json({ error: 'Forbidden: requires config:write permission' }, 403);
+    }
+    store.state.envVars.splice(idx, 1);
+    store.recordAudit({
+      entityType: 'env_var',
+      entityId: target.id,
+      action: 'config:delete',
+      actorEmail: actor.email,
+      beforeJson: JSON.stringify({ scope: target.scope, scopeId: target.scopeId, envKey: target.envKey, key: target.key }),
+      afterJson: null,
+    });
+    await store.persist();
+    return c.json({ ok: true });
+  });
+
+  // -------------------------------------------------------------------------
+  // Workflows & Declarative Rule DSL
+  // -------------------------------------------------------------------------
+
+  app.get('/api/workflows', (c) => {
+    const { state } = c.get('store');
+    return c.json({
+      workflows: state.workflows.map((wf) => ({
+        ...wf,
+        statuses: state.workflowStatuses
+          .filter((s) => s.workflowId === wf.id)
+          .map((s) => ({ ...s, onEnterActions: safeJsonParse<RuleAction[]>(s.onEnterActionsJson, []) })),
+        transitions: state.workflowTransitions
+          .filter((t) => t.workflowId === wf.id)
+          .sort((a, b) => a.displayOrder - b.displayOrder)
+          .map((t) => ({
+            ...t,
+            guardRule: safeJsonParse<RuleCondition | null>(t.guardRuleJson, null),
+            actions: safeJsonParse<RuleAction[]>(t.actionsJson, []),
+          })),
+      })),
+    });
+  });
+
+  app.get('/api/workflows/:id', (c) => {
+    const { state } = c.get('store');
+    const wf = state.workflows.find((w) => w.id === c.req.param('id'));
+    if (!wf) return c.json({ error: 'Workflow not found' }, 404);
+    return c.json({
+      ...wf,
+      statuses: state.workflowStatuses
+        .filter((s) => s.workflowId === wf.id)
+        .map((s) => ({ ...s, onEnterActions: safeJsonParse<RuleAction[]>(s.onEnterActionsJson, []) })),
+      transitions: state.workflowTransitions
+        .filter((t) => t.workflowId === wf.id)
+        .sort((a, b) => a.displayOrder - b.displayOrder)
+        .map((t) => ({
+          ...t,
+          guardRule: safeJsonParse<RuleCondition | null>(t.guardRuleJson, null),
+          actions: safeJsonParse<RuleAction[]>(t.actionsJson, []),
+        })),
+    });
+  });
+
+  app.post('/api/workflows', async (c) => {
+    const actor = requireActor(c);
+    if (!actor) return c.json({ error: 'Unauthorized' }, 401);
+    const store = c.get('store');
+    const parsed = createWorkflowSchema.safeParse(await c.req.json());
+    if (!parsed.success) return c.json({ error: 'Invalid payload', issues: parsed.error.issues }, 400);
+    const wf = { id: crypto.randomUUID(), ...parsed.data, createdAt: Date.now() };
+    store.state.workflows.push(wf);
+    store.state.workflowStatuses.push({
+      id: crypto.randomUUID(),
+      workflowId: wf.id,
+      statusKey: wf.startStatusKey,
+      name: wf.startStatusKey,
+      category: 'draft',
+      onEnterActionsJson: '[]',
+      posX: 0,
+      posY: 0,
+    });
+    store.recordAudit({
+      entityType: 'workflow',
+      entityId: wf.id,
+      action: 'workflow:create',
+      actorEmail: actor.email,
+      beforeJson: null,
+      afterJson: JSON.stringify(wf),
+    });
+    await store.persist();
+    return c.json(wf, 201);
+  });
+
+  app.post('/api/workflows/:id/statuses', async (c) => {
+    const actor = requireActor(c);
+    if (!actor) return c.json({ error: 'Unauthorized' }, 401);
+    const store = c.get('store');
+    const wfId = c.req.param('id');
+    if (!store.state.workflows.some((w) => w.id === wfId)) return c.json({ error: 'Workflow not found' }, 404);
+    const parsed = createWorkflowStatusSchema.safeParse(await c.req.json());
+    if (!parsed.success) return c.json({ error: 'Invalid payload', issues: parsed.error.issues }, 400);
+    const status = {
+      id: crypto.randomUUID(),
+      workflowId: wfId,
+      statusKey: parsed.data.statusKey,
+      name: parsed.data.name,
+      category: parsed.data.category,
+      onEnterActionsJson: JSON.stringify(parsed.data.onEnterActions),
+      posX: parsed.data.posX,
+      posY: parsed.data.posY,
+    };
+    store.state.workflowStatuses.push(status);
+    await store.persist();
+    return c.json(status, 201);
+  });
+
+  app.post('/api/workflows/:id/transitions', async (c) => {
+    const actor = requireActor(c);
+    if (!actor) return c.json({ error: 'Unauthorized' }, 401);
+    const store = c.get('store');
+    const wfId = c.req.param('id');
+    if (!store.state.workflows.some((w) => w.id === wfId)) return c.json({ error: 'Workflow not found' }, 404);
+    const parsed = createWorkflowTransitionSchema.safeParse(await c.req.json());
+    if (!parsed.success) return c.json({ error: 'Invalid payload', issues: parsed.error.issues }, 400);
+    const tr = {
+      id: crypto.randomUUID(),
+      workflowId: wfId,
+      transitionKey: parsed.data.transitionKey,
+      name: parsed.data.name,
+      fromStatusKey: parsed.data.fromStatusKey,
+      toStatusKey: parsed.data.toStatusKey,
+      requiredPermission: parsed.data.requiredPermission,
+      guardRuleJson: parsed.data.guardRule ? JSON.stringify(parsed.data.guardRule) : null,
+      actionsJson: JSON.stringify(parsed.data.actions),
+      displayOrder: parsed.data.displayOrder,
+    };
+    store.state.workflowTransitions.push(tr);
+    await store.persist();
+    return c.json(tr, 201);
+  });
+
+  app.post('/api/rules/evaluate', async (c) => {
+    const body = (await c.req.json()) as {
+      condition: RuleCondition | null;
+      context: RuleContext;
+      requiredPermission?: string;
+    };
+    const allowedByRule = evaluateCondition(body.condition, body.context);
+    const allowedByRbac = body.requiredPermission
+      ? checkPermission(body.requiredPermission, {
+          isSysAdmin: body.context.isSysAdmin,
+          permissions: ['*'],
+          isSystemMember: true,
+        })
+      : true;
+    return c.json({ allowed: allowedByRule && allowedByRbac, allowedByRule, allowedByRbac });
+  });
+
+  // -------------------------------------------------------------------------
+  // Releases & Transitions
+  // -------------------------------------------------------------------------
+
+  function enrichRelease(store: FluxaStore, release: (typeof store.state.releases)[number], actorEmail?: string) {
+    const { state } = store;
+    const system = state.systems.find((s) => s.id === release.systemId);
+    const wf = state.workflows.find((w) => w.id === release.workflowId);
+    const items = state.releaseItems
+      .filter((ri) => ri.releaseId === release.id)
+      .sort((a, b) => a.sortOrder - b.sortOrder)
+      .map((ri) => {
+        const service = state.services.find((s) => s.id === ri.serviceId);
+        return { ...ri, serviceSlug: service?.slug ?? ri.serviceId, serviceName: service?.name ?? ri.serviceId };
+      });
+    const deployments = state.deploymentRuns.filter((d) => d.releaseId === release.id);
+
+    const transitions = state.workflowTransitions
+      .filter((t) => t.workflowId === release.workflowId)
+      .filter((t) => {
+        if (t.fromStatusKey === '*') return true;
+        return t.fromStatusKey
+          .split(',')
+          .map((s) => s.trim())
+          .includes(release.statusKey);
+      })
+      .sort((a, b) => a.displayOrder - b.displayOrder)
+      .map((t) => {
+        const guard = safeJsonParse<RuleCondition | null>(t.guardRuleJson, null);
+        let allowed = true;
+        let reason: string | null = null;
+        if (actorEmail) {
+          const access = store.getUserPermissions(actorEmail, release.systemId);
+          const rbacOk = checkPermission(t.requiredPermission, access);
+          const ruleOk = evaluateCondition(guard, {
+            operator: actorEmail,
+            reporter: release.reporterEmail,
+            owner: system?.ownerEmail ?? '',
+            isSysAdmin: access.isSysAdmin,
+            globalRoles: access.globalRoles,
+            systemRoles: access.systemRoles,
+            vars: { env: release.envKey },
+          });
+          allowed = rbacOk && ruleOk;
+          if (!rbacOk) reason = `Missing permission: ${t.requiredPermission}`;
+          else if (!ruleOk) reason = 'Blocked by workflow guard rule';
+        }
+        return {
+          transitionKey: t.transitionKey,
+          name: t.name,
+          toStatusKey: t.toStatusKey,
+          requiredPermission: t.requiredPermission,
+          guardRule: guard,
+          allowed,
+          reason,
+        };
+      });
+
+    return {
+      ...release,
+      systemName: system?.name ?? release.systemId,
+      systemCode: system?.code ?? '',
+      workflowName: wf?.name ?? release.workflowId,
+      items,
+      deployments,
+      availableTransitions: transitions,
+    };
+  }
+
+  app.get('/api/releases', (c) => {
+    const store = c.get('store');
+    const actor = c.get('actor');
+    const systemId = c.req.query('systemId');
+    const envKey = c.req.query('envKey');
+    const list = store.state.releases
+      .filter((r) => (!systemId ? true : r.systemId === systemId))
+      .filter((r) => (!envKey ? true : r.envKey === envKey))
+      .map((r) => enrichRelease(store, r, actor?.email));
+    return c.json({ releases: list });
+  });
+
+  app.get('/api/releases/:id', (c) => {
+    const store = c.get('store');
+    const actor = c.get('actor');
+    const rel = store.state.releases.find((r) => r.id === c.req.param('id') || r.releaseKey === c.req.param('id'));
+    if (!rel) return c.json({ error: 'Release not found' }, 404);
+    return c.json(enrichRelease(store, rel, actor?.email));
+  });
+
+  app.post('/api/releases', async (c) => {
+    const actor = requireActor(c);
+    if (!actor) return c.json({ error: 'Unauthorized' }, 401);
+    const store = c.get('store');
+    const parsed = createReleaseSchema.safeParse(await c.req.json());
+    if (!parsed.success) {
+      return c.json({ error: 'Invalid payload', issues: parsed.error.issues }, 400);
+    }
+    const wf = store.state.workflows.find((w) => w.id === parsed.data.workflowId);
+    if (!wf) return c.json({ error: 'Workflow not found' }, 404);
+    const sys = store.state.systems.find((s) => s.id === parsed.data.systemId);
+    if (!sys) return c.json({ error: 'System not found' }, 404);
+
+    const access = store.getUserPermissions(actor.email, sys.id);
+    if (!checkPermission('release:create', access)) {
+      return c.json({ error: 'Forbidden: requires release:create permission' }, 403);
+    }
+
+    store.state.releaseCounter += 1;
+    const now = Date.now();
+    const release = {
+      id: crypto.randomUUID(),
+      releaseKey: `REL-${store.state.releaseCounter}`,
+      systemId: parsed.data.systemId,
+      workflowId: parsed.data.workflowId,
+      envKey: parsed.data.envKey,
+      title: parsed.data.title,
+      description: parsed.data.description,
+      statusKey: wf.startStatusKey,
+      reporterEmail: actor.email,
+      assigneeEmail: sys.ownerEmail,
+      createdAt: now,
+      updatedAt: now,
+    };
+    store.state.releases.unshift(release);
+
+    parsed.data.services.forEach((item, idx) => {
+      const currentState = store.state.serviceEnvStates.find(
+        (st) => st.serviceId === item.serviceId && st.envKey === parsed.data.envKey,
+      );
+      store.state.releaseItems.push({
+        id: crypto.randomUUID(),
+        releaseId: release.id,
+        serviceId: item.serviceId,
+        targetVersion: item.targetVersion,
+        previousVersion: currentState?.activeVersion ?? '',
+        sortOrder: idx,
+      });
+    });
+
+    store.recordAudit({
+      entityType: 'release',
+      entityId: release.id,
+      action: 'release:create',
+      actorEmail: actor.email,
+      beforeJson: null,
+      afterJson: JSON.stringify({ releaseKey: release.releaseKey, title: release.title, envKey: release.envKey }),
+    });
+    await store.persist();
+    return c.json(enrichRelease(store, release, actor.email), 201);
+  });
+
+  app.post('/api/releases/:id/transition', async (c) => {
+    const actor = requireActor(c);
+    if (!actor) return c.json({ error: 'Unauthorized' }, 401);
+    const store = c.get('store');
+    const rel = store.state.releases.find((r) => r.id === c.req.param('id') || r.releaseKey === c.req.param('id'));
+    if (!rel) return c.json({ error: 'Release not found' }, 404);
+
+    const parsed = transitionReleaseSchema.safeParse(await c.req.json());
+    if (!parsed.success) return c.json({ error: 'Invalid payload', issues: parsed.error.issues }, 400);
+
+    const transition = store.state.workflowTransitions.find(
+      (t) => t.workflowId === rel.workflowId && t.transitionKey === parsed.data.transitionKey,
+    );
+    if (!transition) return c.json({ error: 'Transition not found' }, 404);
+
+    const allowedFrom =
+      transition.fromStatusKey === '*' ||
+      transition.fromStatusKey
+        .split(',')
+        .map((s) => s.trim())
+        .includes(rel.statusKey);
+    if (!allowedFrom) {
+      return c.json({ error: `Cannot run '${transition.transitionKey}' from status '${rel.statusKey}'` }, 409);
+    }
+
+    const system = store.state.systems.find((s) => s.id === rel.systemId);
+    const access = store.getUserPermissions(actor.email, rel.systemId);
+    if (!checkPermission(transition.requiredPermission, access)) {
+      return c.json({ error: `Forbidden: missing permission '${transition.requiredPermission}'` }, 403);
+    }
+
+    const guard = safeJsonParse<RuleCondition | null>(transition.guardRuleJson, null);
+    const ruleOk = evaluateCondition(guard, {
+      operator: actor.email,
+      reporter: rel.reporterEmail,
+      owner: system?.ownerEmail ?? '',
+      isSysAdmin: access.isSysAdmin,
+      globalRoles: access.globalRoles,
+      systemRoles: access.systemRoles,
+      vars: { env: rel.envKey },
+    });
+    if (!ruleOk) {
+      return c.json({ error: 'Forbidden: blocked by workflow guard rule' }, 403);
+    }
+
+    const prevStatus = rel.statusKey;
+    rel.statusKey = transition.toStatusKey;
+    rel.updatedAt = Date.now();
+
+    const executedActions: string[] = [];
+    const actions = safeJsonParse<RuleAction[]>(transition.actionsJson, []);
+    const targetStatus = store.state.workflowStatuses.find(
+      (s) => s.workflowId === rel.workflowId && s.statusKey === transition.toStatusKey,
+    );
+    const onEnterActions = safeJsonParse<RuleAction[]>(targetStatus?.onEnterActionsJson, []);
+    const allActions = [...actions, ...onEnterActions];
+
+    // Deduplicate deploy/rollback actions in a single transition
+    let didDeploy = false;
+    let didRollback = false;
+    const releaseItems = store.state.releaseItems.filter((ri) => ri.releaseId === rel.id);
+
+    for (const action of allActions) {
+      if (action.type === 'assign') {
+        rel.assigneeEmail = action.target;
+        executedActions.push(`assign:${action.target}`);
+      } else if (action.type === 'notify') {
+        await dispatchNotification(
+          store,
+          `[${rel.releaseKey}] ${transition.name}`,
+          `${rel.title} moved from ${prevStatus} → ${rel.statusKey} by ${actor.email}. ${action.template}`,
+          action.recipients,
+          action.channel,
+        );
+        executedActions.push(`notify:${action.channel}`);
+      } else if (action.type === 'deploy' && !didDeploy) {
+        didDeploy = true;
+        for (const item of releaseItems) {
+          await executeItemDeploy(store, rel.id, item.serviceId, action.env ?? rel.envKey, item.targetVersion, actor.email, false);
+        }
+        executedActions.push('deploy');
+      } else if (action.type === 'rollback' && !didRollback) {
+        didRollback = true;
+        for (const item of releaseItems) {
+          const rollbackVersion = item.previousVersion || item.targetVersion;
+          await executeItemDeploy(store, rel.id, item.serviceId, action.env ?? rel.envKey, rollbackVersion, actor.email, true);
+        }
+        executedActions.push('rollback');
+      }
+    }
+
+    store.recordAudit({
+      entityType: 'release',
+      entityId: rel.id,
+      action: `transition:${transition.transitionKey}`,
+      actorEmail: actor.email,
+      beforeJson: JSON.stringify({ statusKey: prevStatus }),
+      afterJson: JSON.stringify({ statusKey: rel.statusKey, comment: parsed.data.comment ?? null, executedActions }),
+    });
+    await store.persist();
+
+    return c.json({
+      release: enrichRelease(store, rel, actor.email),
+      executedActions,
+    });
+  });
+
+  // -------------------------------------------------------------------------
+  // Deployments, Logs, Snapshots & Rollbacks
+  // -------------------------------------------------------------------------
+
+  app.get('/api/deployments', (c) => {
+    const { state } = c.get('store');
+    const releaseId = c.req.query('releaseId');
+    const list = state.deploymentRuns
+      .filter((d) => (!releaseId ? true : d.releaseId === releaseId))
+      .map((d) => {
+        const service = state.services.find((s) => s.id === d.serviceId);
+        const rel = state.releases.find((r) => r.id === d.releaseId);
+        return {
+          ...d,
+          serviceSlug: service?.slug ?? d.serviceId,
+          serviceName: service?.name ?? d.serviceId,
+          releaseKey: rel?.releaseKey ?? d.releaseId,
+        };
+      });
+    return c.json({ deployments: list });
+  });
+
+  app.get('/api/deployments/:id/logs', async (c) => {
+    const store = c.get('store');
+    const run = store.state.deploymentRuns.find((d) => d.id === c.req.param('id'));
+    if (!run) return c.json({ error: 'Deployment not found' }, 404);
+    const logs = run.logR2Key ? await store.getArtifact(run.logR2Key) : null;
+    return c.json({ id: run.id, logKey: run.logR2Key, logs: logs ?? '' });
+  });
+
+  app.get('/api/deployments/:id/snapshot', async (c) => {
+    const store = c.get('store');
+    const run = store.state.deploymentRuns.find((d) => d.id === c.req.param('id'));
+    if (!run) return c.json({ error: 'Deployment not found' }, 404);
+    const snapshot = run.snapshotR2Key ? await store.getArtifact(run.snapshotR2Key) : null;
+    return c.json({ id: run.id, snapshotKey: run.snapshotR2Key, snapshot: snapshot ? safeJsonParse(snapshot, null) : null });
+  });
+
+  app.post('/api/deployments/:id/rollback', async (c) => {
+    const actor = requireActor(c);
+    if (!actor) return c.json({ error: 'Unauthorized' }, 401);
+    const store = c.get('store');
+    const run = store.state.deploymentRuns.find((d) => d.id === c.req.param('id'));
+    if (!run) return c.json({ error: 'Deployment not found' }, 404);
+    const body = (await c.req.json().catch(() => ({}))) as { targetVersion?: string };
+    const relItem = store.state.releaseItems.find((ri) => ri.releaseId === run.releaseId && ri.serviceId === run.serviceId);
+    const targetVersion = body.targetVersion || relItem?.previousVersion || run.version;
+    const result = await executeItemDeploy(store, run.releaseId, run.serviceId, run.envKey, targetVersion, actor.email, true);
+    await store.persist();
+    return c.json(result, 201);
+  });
+
+  app.post('/api/deployments/simulate', async (c) => {
+    const body = (await c.req.json()) as {
+      serviceSlug: string;
+      envKey: string;
+      version: string;
+    };
+    const result = await simDeploy.deploy({
+      deploymentId: crypto.randomUUID(),
+      serviceSlug: body.serviceSlug,
+      envKey: body.envKey,
+      version: body.version,
+      envVars: { LOG_LEVEL: 'info' },
+    });
+    return c.json(result);
+  });
+
+  // -------------------------------------------------------------------------
+  // Audit Logs, Notifications & Integrations
+  // -------------------------------------------------------------------------
+
+  app.get('/api/audit-logs', (c) => {
+    const entityType = c.req.query('entityType');
+    const limit = Math.min(Number(c.req.query('limit') ?? 100), 200);
+    const logs = c.get('store').state.auditLogs
+      .filter((l) => (!entityType ? true : l.entityType === entityType))
+      .slice(0, limit);
+    return c.json({ auditLogs: logs });
+  });
+
+  app.get('/api/notifications', (c) => {
+    return c.json({ notifications: c.get('store').state.notifications });
+  });
+
+  app.get('/api/integrations', (c) => {
+    const { state } = c.get('store');
+    return c.json({
+      integrations: state.integrations.map((i) => ({
+        id: i.id,
+        kind: i.kind,
+        provider: i.provider,
+        name: i.name,
+        enabled: i.enabled,
+        createdAt: i.createdAt,
+      })),
+    });
+  });
+
+  app.post('/api/integrations', async (c) => {
+    const actor = requireActor(c);
+    if (!actor) return c.json({ error: 'Unauthorized' }, 401);
+    const store = c.get('store');
+    const parsed = createIntegrationSchema.safeParse(await c.req.json());
+    if (!parsed.success) return c.json({ error: 'Invalid payload', issues: parsed.error.issues }, 400);
+    const item = {
+      id: crypto.randomUUID(),
+      kind: parsed.data.kind,
+      provider: parsed.data.provider,
+      name: parsed.data.name,
+      configEncryptedJson: await store.encryptValue(JSON.stringify(parsed.data.config)),
+      enabled: parsed.data.enabled,
+      createdAt: Date.now(),
+    };
+    store.state.integrations.push(item);
+    store.recordAudit({
+      entityType: 'integration',
+      entityId: item.id,
+      action: 'integration:create',
+      actorEmail: actor.email,
+      beforeJson: null,
+      afterJson: JSON.stringify({ kind: item.kind, provider: item.provider, name: item.name, enabled: item.enabled }),
+    });
+    await store.persist();
+    return c.json({ id: item.id, kind: item.kind, provider: item.provider, name: item.name, enabled: item.enabled, createdAt: item.createdAt }, 201);
+  });
+
+  app.patch('/api/integrations/:id', async (c) => {
+    const actor = requireActor(c);
+    if (!actor) return c.json({ error: 'Unauthorized' }, 401);
+    const store = c.get('store');
+    const item = store.state.integrations.find((i) => i.id === c.req.param('id'));
+    if (!item) return c.json({ error: 'Integration not found' }, 404);
+    const parsed = updateIntegrationSchema.safeParse(await c.req.json());
+    if (!parsed.success) return c.json({ error: 'Invalid payload', issues: parsed.error.issues }, 400);
+    if (parsed.data.name !== undefined) item.name = parsed.data.name;
+    if (parsed.data.enabled !== undefined) item.enabled = parsed.data.enabled;
+    if (parsed.data.config !== undefined) {
+      item.configEncryptedJson = await store.encryptValue(JSON.stringify(parsed.data.config));
+    }
+    await store.persist();
+    return c.json({ id: item.id, kind: item.kind, provider: item.provider, name: item.name, enabled: item.enabled, createdAt: item.createdAt });
+  });
+
+  app.delete('/api/integrations/:id', async (c) => {
+    const actor = requireActor(c);
+    if (!actor) return c.json({ error: 'Unauthorized' }, 401);
+    const store = c.get('store');
+    const idx = store.state.integrations.findIndex((i) => i.id === c.req.param('id'));
+    if (idx === -1) return c.json({ error: 'Integration not found' }, 404);
+    const [removed] = store.state.integrations.splice(idx, 1);
+    store.recordAudit({
+      entityType: 'integration',
+      entityId: removed!.id,
+      action: 'integration:delete',
+      actorEmail: actor.email,
+      beforeJson: JSON.stringify({ name: removed!.name, provider: removed!.provider }),
+      afterJson: null,
+    });
+    await store.persist();
+    return c.json({ ok: true });
+  });
+
+  return app;
+}
+
+const app = createApp();
 export default app;

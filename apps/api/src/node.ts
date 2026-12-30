@@ -2,10 +2,18 @@ import { serve } from '@hono/node-server';
 import { serveStatic } from '@hono/node-server/serve-static';
 import { existsSync } from 'node:fs';
 import { resolve } from 'node:path';
-import app from './index';
+import { createApp } from './index';
+import { createFilePersistence } from './node-persistence';
 
 const port = Number(process.env.PORT ?? 3000);
 const staticDir = resolve(process.env.STATIC_DIR ?? '../web/dist');
+const dataFile = process.env.FLUXA_DATA_FILE ?? resolve(process.env.DATA_DIR ?? './data', 'fluxa-store.json');
+
+const app = createApp({
+  persistence: createFilePersistence(dataFile),
+  encryptionKey: process.env.ENCRYPTION_KEY,
+  jwtSecret: process.env.JWT_SECRET,
+});
 
 if (existsSync(staticDir)) {
   app.use('/*', serveStatic({ root: staticDir }));
@@ -23,6 +31,7 @@ serve(
         service: 'fluxa-api',
         runtime: 'node',
         port: info.port,
+        dataFile,
         staticDir: existsSync(staticDir) ? staticDir : null,
       }),
     );

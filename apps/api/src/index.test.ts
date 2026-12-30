@@ -1,8 +1,9 @@
 import { describe, expect, it } from 'vitest';
-import app from './index';
+import { createApp } from './index';
 
 describe('fluxa-api health & rules endpoints', () => {
   it('returns healthy status from /api/health', async () => {
+    const app = createApp();
     const res = await app.request('/api/health');
     expect(res.status).toBe(200);
     const data = (await res.json()) as { ok: boolean; service: string };
@@ -11,6 +12,7 @@ describe('fluxa-api health & rules endpoints', () => {
   });
 
   it('evaluates declarative JSON rule via /api/rules/evaluate', async () => {
+    const app = createApp();
     const res = await app.request('/api/rules/evaluate', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
@@ -32,5 +34,144 @@ describe('fluxa-api health & rules endpoints', () => {
     expect(res.status).toBe(200);
     const data = (await res.json()) as { allowed: boolean };
     expect(data.allowed).toBe(false);
+  });
+});
+
+describe('fluxa-api end-to-end IDP flows', () => {
+  async function demoLogin(app: ReturnType<typeof createApp>, email: string) {
+    const res = await app.request('/api/auth/demo-login', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ email }),
+    });
+    expect(res.status).toBe(200);
+    const data = (await res.json()) as { token: string };
+    return data.token;
+  }
+
+  it('supports user registration and password login', async () => {
+    const app = createApp();
+    const reg = await app.request('/api/auth/register', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        email: 'newdev@fluxa.dev',
+        displayName: 'New Dev',
+        password: 'secure-password-123',
+      }),
+    });
+    expect(reg.status).toBe(201);
+    const login = await app.request('/api/auth/login', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ email: 'newdev@fluxa.dev', password: 'secure-password-123' }),
+    });
+    expect(login.status).toBe(200);
+    const { token } = (await login.json()) as { token: string };
+
+    const me = await app.request('/api/auth/me', {
+      headers: { Authorization: `Bearer ${token}` },
+    });
+    expect(me.status).toBe(200);
+  });
+
+  it('enforces layered env inheritance and secret redaction', async () => {
+    const app = createApp();
+    const leadToken = await demoLogin(app, 'lead@fluxa.dev');
+
+    const res = await app.request('/api/services/svc-checkout-api/resolved-env?envKey=prod', {
+      headers: { Authorization: `Bearer ${leadToken}` },
+    });
+    expect(res.status).toBe(200);
+    const data = (await res.json()) as {
+      vars: Array<{ key: string; value: string; source: string; isSecret: boolean }>;
+    };
+    const logLevel = data.vars.find((v) => v.key === 'LOG_LEVEL');
+    expect(logLevel?.value).toBe('warn');
+    expect(logLevel?.source).toBe('service');
+
+    const stripe = data.vars.find((v) => v.key === 'STRIPE_API_KEY');
+    expect(stripe?.isSecret).toBe(true);
+    expect(stripe?.value).toBe('********');
+    expect(stripe?.source).toBe('system');
+  });
+
+  it('executes full release workflow with RBAC, guard rule, deploy snapshot, and rollback', async () => {
+    const app = createApp();
+    const devToken = await demoLogin(app, 'dev@fluxa.dev');
+    const leadToken = await demoLogin(app, 'lead@fluxa.dev');
+
+    // Dev creates release
+    const createRes = await app.request('/api/releases', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${devToken}` },
+      body: JSON.stringify({
+        systemId: 'sys-payments',
+        workflowId: 'wf-golden-path',
+        envKey: 'prod',
+        title: 'Checkout v1.4.0 rollout',
+        description: 'End-to-end test release',
+        services: [{ serviceId: 'svc-checkout-api', targetVersion: 'v1.4.0' }],
+      }),
+    });
+    expect(createRes.status).toBe(201);
+    const created = (await createRes.json()) as { id: string; statusKey: string };
+    expect(created.statusKey).toBe('draft');
+
+    // Dev submits for approval
+    const submitRes = await app.request(`/api/releases/${created.id}/transition`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${devToken}` },
+      body: JSON.stringify({ transitionKey: 'submit' }),
+    });
+    expect(submitRes.status).toBe(200);
+
+    // Dev cannot self-approve
+    const selfApprove = await app.request(`/api/releases/${created.id}/transition`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${devToken}` },
+      body: JSON.stringify({ transitionKey: 'approve' }),
+    });
+    expect(selfApprove.status).toBe(403);
+
+    // Lead approves
+    const approveRes = await app.request(`/api/releases/${created.id}/transition`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${leadToken}` },
+      body: JSON.stringify({ transitionKey: 'approve' }),
+    });
+    expect(approveRes.status).toBe(200);
+
+    // Deploy triggers artifact snapshot & log creation
+    const deployRes = await app.request(`/api/releases/${created.id}/transition`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${leadToken}` },
+      body: JSON.stringify({ transitionKey: 'deploy' }),
+    });
+    expect(deployRes.status).toBe(200);
+    const deployData = (await deployRes.json()) as {
+      release: { deployments: Array<{ id: string; status: string }> };
+    };
+    const run = deployData.release.deployments[0];
+    expect(run?.status).toBe('succeeded');
+
+    // Snapshot & logs are readable
+    const logsRes = await app.request(`/api/deployments/${run!.id}/logs`);
+    expect(logsRes.status).toBe(200);
+    const snapRes = await app.request(`/api/deployments/${run!.id}/snapshot`);
+    expect(snapRes.status).toBe(200);
+
+    // Rollback restores previous version
+    const rbRes = await app.request(`/api/releases/${created.id}/transition`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${leadToken}` },
+      body: JSON.stringify({ transitionKey: 'rollback' }),
+    });
+    expect(rbRes.status).toBe(200);
+
+    // Verify audit trail recorded
+    const auditRes = await app.request('/api/audit-logs');
+    const auditData = (await auditRes.json()) as { auditLogs: Array<{ action: string }> };
+    expect(auditData.auditLogs.some((l) => l.action === 'deploy:rollback')).toBe(true);
   });
 });

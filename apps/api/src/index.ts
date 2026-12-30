@@ -17,6 +17,7 @@ import {
   redactEnvVars,
   registerSchema,
   transitionReleaseSchema,
+  updateEnvironmentSchema,
   updateIntegrationSchema,
   updateServiceSchema,
   updateSystemSchema,
@@ -324,15 +325,41 @@ export function createApp(options?: CreateAppOptions) {
 
   app.get('/api/dashboard/summary', (c) => {
     const { state } = c.get('store');
+    const range = c.req.query('range') === '30d' ? '30d' : '7d';
+    const days = range === '30d' ? 30 : 7;
+    const now = new Date();
+    const startOfToday = Date.UTC(now.getUTCFullYear(), now.getUTCMonth(), now.getUTCDate());
+    const dayMs = 86_400_000;
+
+    const releaseStats: Array<{ date: string; label: string; total: number; released: number; failed: number }> = [];
+    for (let i = days - 1; i >= 0; i--) {
+      const bucketStart = startOfToday - i * dayMs;
+      const bucketEnd = bucketStart + dayMs;
+      const d = new Date(bucketStart);
+      const dateStr = d.toISOString().slice(0, 10);
+      const label = `${d.getUTCMonth() + 1}/${d.getUTCDate()}`;
+      const inBucket = state.releases.filter((r) => r.createdAt >= bucketStart && r.createdAt < bucketEnd);
+      releaseStats.push({
+        date: dateStr,
+        label,
+        total: inBucket.length,
+        released: inBucket.filter((r) => r.statusKey === 'released').length,
+        failed: inBucket.filter((r) => r.statusKey === 'rolled_back' || r.statusKey === 'rejected').length,
+      });
+    }
+
     return c.json({
+      range,
       systems: state.systems.length,
       services: state.services.length,
       environments: state.environments.length,
       releases: state.releases.length,
+      pendingQaReviews: state.releases.filter((r) => r.statusKey === 'qa_review').length,
       pendingApprovals: state.releases.filter((r) => r.statusKey === 'pending_approval').length,
       deployments: state.deploymentRuns.length,
       succeededDeployments: state.deploymentRuns.filter((d) => d.status === 'succeeded' || d.status === 'rolled_back').length,
       auditLogs: state.auditLogs.length,
+      releaseStats,
       recentReleases: state.releases.slice(0, 5),
       recentAuditLogs: state.auditLogs.slice(0, 8),
     });
@@ -576,6 +603,28 @@ export function createApp(options?: CreateAppOptions) {
     });
     await store.persist();
     return c.json(env, 201);
+  });
+
+  app.patch('/api/environments/:id', async (c) => {
+    const actor = requireActor(c);
+    if (!actor) return c.json({ error: 'Unauthorized' }, 401);
+    const store = c.get('store');
+    const env = store.state.environments.find((e) => e.id === c.req.param('id') || e.key === c.req.param('id'));
+    if (!env) return c.json({ error: 'Environment not found' }, 404);
+    const parsed = updateEnvironmentSchema.safeParse(await c.req.json());
+    if (!parsed.success) return c.json({ error: 'Invalid payload', issues: parsed.error.issues }, 400);
+    const before = { ...env };
+    Object.assign(env, parsed.data);
+    store.recordAudit({
+      entityType: 'environment',
+      entityId: env.id,
+      action: 'environment:update',
+      actorEmail: actor.email,
+      beforeJson: JSON.stringify(before),
+      afterJson: JSON.stringify(env),
+    });
+    await store.persist();
+    return c.json(env);
   });
 
   // -------------------------------------------------------------------------

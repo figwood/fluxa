@@ -38,6 +38,8 @@ CREATE TABLE IF NOT EXISTS systems (
   name TEXT NOT NULL,
   description TEXT NOT NULL DEFAULT '',
   owner_email TEXT NOT NULL,
+  env_keys_json TEXT NOT NULL DEFAULT '[]',
+  notify_group_id TEXT NOT NULL DEFAULT '',
   created_at INTEGER NOT NULL
 );
 
@@ -54,7 +56,9 @@ CREATE TABLE IF NOT EXISTS environments (
   key TEXT NOT NULL UNIQUE,
   name TEXT NOT NULL,
   sort_order INTEGER NOT NULL DEFAULT 0,
-  requires_approval INTEGER NOT NULL DEFAULT 0
+  requires_approval INTEGER NOT NULL DEFAULT 0,
+  runtime_type TEXT NOT NULL DEFAULT 'k8s',
+  runtime_config_json TEXT NOT NULL DEFAULT '{}'
 );
 
 CREATE TABLE IF NOT EXISTS services (

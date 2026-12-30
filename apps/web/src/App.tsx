@@ -17,6 +17,8 @@ interface SystemItem {
   name: string;
   description: string;
   ownerEmail: string;
+  envKeys?: string[];
+  notifyGroupId?: string;
   serviceCount: number;
   members: Array<{ id: string; userEmail: string; roleId: string; roleName: string }>;
 }
@@ -27,6 +29,8 @@ interface EnvItem {
   name: string;
   sortOrder: number;
   requiresApproval: boolean;
+  runtimeType?: 'k8s' | 'vm';
+  runtimeConfigJson?: string;
 }
 
 interface ServiceItem {
@@ -113,15 +117,26 @@ interface RoleItem {
   permissions: Array<{ id: string; permission: string; name: string }>;
 }
 
+interface ReleaseStatBucket {
+  date: string;
+  label: string;
+  total: number;
+  released: number;
+  failed: number;
+}
+
 interface DashboardSummary {
+  range?: '7d' | '30d';
   systems: number;
   services: number;
   environments: number;
   releases: number;
+  pendingQaReviews?: number;
   pendingApprovals: number;
   deployments: number;
   succeededDeployments: number;
   auditLogs: number;
+  releaseStats?: ReleaseStatBucket[];
   recentReleases: ReleaseItem[];
   recentAuditLogs: AuditLogItem[];
 }
@@ -158,12 +173,14 @@ export function App() {
   const [notifications, setNotifications] = useState<Array<{ id: string; title: string; body: string; createdAt: number }>>([]);
 
   // Forms & interactive states
-  const [newSys, setNewSys] = useState({ code: '', name: '', description: '', ownerEmail: 'lead@fluxa.dev' });
-  const [newSvc, setNewSvc] = useState({ systemId: 'sys-payments', slug: '', name: '', repoProvider: 'simulated', repoRef: '' });
+  const [statsRange, setStatsRange] = useState<'7d' | '30d'>('7d');
+  const [newSys, setNewSys] = useState({ code: '', name: '', description: '', ownerEmail: 'lead@fluxa.dev', envKeys: ['staging', 'prod'] as string[], notifyGroupId: '' });
+  const [newEnv, setNewEnv] = useState({ key: '', name: '', runtimeType: 'k8s' as 'k8s' | 'vm', requiresApproval: false, runtimeConfigJson: '{}' });
+  const [newSvc, setNewSvc] = useState({ systemId: 'sys-payments', slug: '', name: '', repoProvider: 'github', repoRef: '' });
   const [tagsView, setTagsView] = useState<{ slug: string; tags: Array<{ name: string; commitSha: string }> } | null>(null);
 
   const [newRel, setNewRel] = useState({ systemId: 'sys-payments', envKey: 'prod', serviceId: 'svc-checkout-api', targetVersion: 'v1.4.0', title: '', description: '' });
-  const [showCreateRelease, setShowCreateRelease] = useState(false);
+  const [releaseView, setReleaseView] = useState<'list' | 'create' | 'detail'>('list');
   const [selectedReleaseId, setSelectedReleaseId] = useState<string | null>(null);
   const [releaseStatusFilter, setReleaseStatusFilter] = useState<string>('all');
   const [artifactView, setArtifactView] = useState<{ title: string; body: string } | null>(null);
@@ -178,7 +195,7 @@ export function App() {
 
   const [newIntg, setNewIntg] = useState({ kind: 'notifier', provider: 'webhook', name: '', webhookUrl: '' });
   const [ruleInput, setRuleInput] = useState(
-    JSON.stringify({ all: [{ inSystemRole: 'tech_lead' }, { neq: ['$operator', '$reporter'] }] }, null, 2),
+    JSON.stringify({ all: [{ inSystemRole: 'tech_leader' }, { neq: ['$operator', '$reporter'] }] }, null, 2),
   );
   const [ruleResult, setRuleResult] = useState<string>('');
 
@@ -187,9 +204,10 @@ export function App() {
     setTimeout(() => setToast(null), 3200);
   }, []);
 
-  const refreshAll = useCallback(async () => {
+  const refreshAll = useCallback(async (overrideRange?: '7d' | '30d') => {
+    const activeRange = overrideRange ?? statsRange;
     const [sum, sys, env, svc, ev, wf, rel, aud, intg, rl, nt] = await Promise.all([
-      apiRequest<DashboardSummary>('/api/dashboard/summary'),
+      apiRequest<DashboardSummary>(`/api/dashboard/summary?range=${activeRange}`),
       apiRequest<{ systems: SystemItem[] }>('/api/systems'),
       apiRequest<{ environments: EnvItem[] }>('/api/environments'),
       apiRequest<{ services: ServiceItem[] }>('/api/services'),
@@ -212,7 +230,7 @@ export function App() {
     setIntegrations(intg.integrations);
     setRoles(rl.roles);
     setNotifications(nt.notifications);
-  }, []);
+  }, [statsRange]);
 
   const loadResolvedEnv = useCallback(async (serviceId: string, envKey: string) => {
     if (!serviceId) return;
@@ -268,11 +286,23 @@ export function App() {
     e.preventDefault();
     try {
       await apiRequest('/api/systems', { method: 'POST', body: JSON.stringify(newSys) });
-      setNewSys({ code: '', name: '', description: '', ownerEmail: 'lead@fluxa.dev' });
+      setNewSys({ code: '', name: '', description: '', ownerEmail: 'lead@fluxa.dev', envKeys: ['staging', 'prod'], notifyGroupId: '' });
       await refreshAll();
       notify('System created');
     } catch (err) {
       notify(err instanceof Error ? err.message : 'Error creating system', true);
+    }
+  }
+
+  async function handleCreateEnvironment(e: React.FormEvent) {
+    e.preventDefault();
+    try {
+      await apiRequest('/api/environments', { method: 'POST', body: JSON.stringify(newEnv) });
+      setNewEnv({ key: '', name: '', runtimeType: 'k8s', requiresApproval: false, runtimeConfigJson: '{}' });
+      await refreshAll();
+      notify('Environment created');
+    } catch (err) {
+      notify(err instanceof Error ? err.message : 'Error creating environment', true);
     }
   }
 
@@ -300,7 +330,7 @@ export function App() {
   async function handleCreateRelease(e: React.FormEvent) {
     e.preventDefault();
     try {
-      await apiRequest('/api/releases', {
+      const created = await apiRequest<ReleaseItem>('/api/releases', {
         method: 'POST',
         body: JSON.stringify({
           systemId: newRel.systemId,
@@ -312,8 +342,9 @@ export function App() {
         }),
       });
       setNewRel({ ...newRel, title: '', description: '' });
-      setShowCreateRelease(false);
       await refreshAll();
+      setSelectedReleaseId(created.id);
+      setReleaseView('detail');
       notify('Release created');
     } catch (err) {
       notify(err instanceof Error ? err.message : 'Failed to create release', true);
@@ -496,7 +527,13 @@ export function App() {
                   <div className="stat-value">{summary?.services ?? 0}</div>
                 </div>
                 <div className="card">
-                  <div className="stat-label">Pending Approvals</div>
+                  <div className="stat-label">Pending QA</div>
+                  <div className="stat-value" style={{ color: 'var(--primary)' }}>
+                    {summary?.pendingQaReviews ?? 0}
+                  </div>
+                </div>
+                <div className="card">
+                  <div className="stat-label">Prod Approvals</div>
                   <div className="stat-value" style={{ color: 'var(--warning)' }}>
                     {summary?.pendingApprovals ?? 0}
                   </div>
@@ -510,6 +547,89 @@ export function App() {
                   <div className="stat-value">{summary?.auditLogs ?? 0}</div>
                 </div>
               </section>
+
+              <div className="card">
+                <div className="card-header">
+                  <div className="row">
+                    <h2 className="card-title">Release Statistics</h2>
+                    <div className="chart-legend">
+                      <span><span className="chart-dot" style={{ background: '#4f46e5' }} />Total</span>
+                      <span><span className="chart-dot" style={{ background: '#059669' }} />Released</span>
+                      <span><span className="chart-dot" style={{ background: '#dc2626' }} />Failed / Rolled Back</span>
+                    </div>
+                  </div>
+                  <div className="row">
+                    <button
+                      type="button"
+                      className={`btn btn-sm ${statsRange === '7d' ? 'btn-primary' : ''}`}
+                      onClick={() => { setStatsRange('7d'); refreshAll('7d'); }}
+                    >
+                      Last 7 Days
+                    </button>
+                    <button
+                      type="button"
+                      className={`btn btn-sm ${statsRange === '30d' ? 'btn-primary' : ''}`}
+                      onClick={() => { setStatsRange('30d'); refreshAll('30d'); }}
+                    >
+                      Last 30 Days
+                    </button>
+                  </div>
+                </div>
+                {(() => {
+                  const buckets = summary?.releaseStats ?? [];
+                  const maxVal = Math.max(1, ...buckets.map((b) => b.total));
+                  const width = Math.max(680, buckets.length * (statsRange === '7d' ? 92 : 28));
+                  const height = 190;
+                  const padL = 32;
+                  const padB = 28;
+                  const padT = 14;
+                  const plotW = width - padL - 16;
+                  const plotH = height - padB - padT;
+                  const step = buckets.length > 0 ? plotW / buckets.length : plotW;
+                  const barW = Math.max(5, Math.min(20, (step - 8) / 2));
+
+                  return (
+                    <div className="chart-wrap">
+                      <svg width={width} height={height} style={{ display: 'block', minWidth: '100%' }}>
+                        {[0, 0.5, 1].map((frac) => {
+                          const y = padT + plotH * (1 - frac);
+                          const val = Math.round(maxVal * frac);
+                          return (
+                            <g key={frac}>
+                              <line x1={padL} y1={y} x2={width - 12} y2={y} stroke="#e2e8f0" strokeDasharray={frac === 0 ? undefined : '4 4'} />
+                              <text x={padL - 8} y={y + 4} textAnchor="end" fontSize="11" fill="#64748b">{val}</text>
+                            </g>
+                          );
+                        })}
+                        {buckets.map((b, i) => {
+                          const cx = padL + i * step + step / 2;
+                          const hTotal = (b.total / maxVal) * plotH;
+                          const hRel = (b.released / maxVal) * plotH;
+                          const hFail = (b.failed / maxVal) * plotH;
+                          const showTick = statsRange === '7d' || i % 3 === 0 || i === buckets.length - 1;
+                          return (
+                            <g key={b.date}>
+                              <title>{`${b.date}: ${b.total} total, ${b.released} released, ${b.failed} failed/rolled back`}</title>
+                              {b.total > 0 && (
+                                <rect x={cx - barW - 1} y={padT + plotH - hTotal} width={barW} height={Math.max(2, hTotal)} rx={2} fill="#4f46e5" />
+                              )}
+                              {b.released > 0 && (
+                                <rect x={cx + 1} y={padT + plotH - hRel} width={barW} height={Math.max(2, hRel)} rx={2} fill="#059669" />
+                              )}
+                              {b.failed > 0 && (
+                                <rect x={cx + 1} y={padT + plotH - hRel - hFail} width={barW} height={Math.max(2, hFail)} rx={2} fill="#dc2626" />
+                              )}
+                              {showTick && (
+                                <text x={cx} y={height - 8} textAnchor="middle" fontSize="10" fill="#64748b">{b.label}</text>
+                              )}
+                            </g>
+                          );
+                        })}
+                      </svg>
+                    </div>
+                  );
+                })()}
+              </div>
 
               <div className="grid-2">
                 <div className="card">
@@ -579,23 +699,48 @@ export function App() {
             <>
               <div className="card">
                 <div className="card-header">
-                  <h2 className="card-title">Systems</h2>
+                  <h2 className="card-title">Systems (Projects)</h2>
                 </div>
                 <form className="form-grid" onSubmit={handleCreateSystem} style={{ marginBottom: 14 }}>
                   <div className="field">
                     <label>Code</label>
-                    <input className="input" placeholder="billing" value={newSys.code} onChange={(e) => setNewSys({ ...newSys, code: e.target.value })} required />
+                    <input className="input mono" placeholder="pay" value={newSys.code} onChange={(e) => setNewSys({ ...newSys, code: e.target.value })} required />
                   </div>
                   <div className="field">
                     <label>Name</label>
-                    <input className="input" placeholder="Billing Core" value={newSys.name} onChange={(e) => setNewSys({ ...newSys, name: e.target.value })} required />
+                    <input className="input" placeholder="Payments Platform" value={newSys.name} onChange={(e) => setNewSys({ ...newSys, name: e.target.value })} required />
                   </div>
                   <div className="field">
                     <label>Owner Email</label>
                     <input className="input" type="email" value={newSys.ownerEmail} onChange={(e) => setNewSys({ ...newSys, ownerEmail: e.target.value })} required />
                   </div>
+                  <div className="field">
+                    <label>Slack / Notify Group ID</label>
+                    <input className="input mono" placeholder="S07PAYMENTS" value={newSys.notifyGroupId} onChange={(e) => setNewSys({ ...newSys, notifyGroupId: e.target.value })} />
+                  </div>
                   <button type="submit" className="btn btn-primary">Add System</button>
                 </form>
+                <div className="row" style={{ marginBottom: 14 }}>
+                  <span className="muted">Environments for new system:</span>
+                  {environments.map((env) => {
+                    const checked = newSys.envKeys.includes(env.key);
+                    return (
+                      <label key={env.key} className="row" style={{ cursor: 'pointer', fontSize: 12 }}>
+                        <input
+                          type="checkbox"
+                          checked={checked}
+                          onChange={() =>
+                            setNewSys((prev) => ({
+                              ...prev,
+                              envKeys: checked ? prev.envKeys.filter((k) => k !== env.key) : [...prev.envKeys, env.key],
+                            }))
+                          }
+                        />
+                        <span>{env.key} ({env.runtimeType ?? 'k8s'})</span>
+                      </label>
+                    );
+                  })}
+                </div>
                 <div className="table-wrap">
                   <table>
                     <thead>
@@ -603,6 +748,8 @@ export function App() {
                         <th>Code</th>
                         <th>Name</th>
                         <th>Owner</th>
+                        <th>Environments</th>
+                        <th>Notify Group</th>
                         <th>Services</th>
                         <th>Members</th>
                       </tr>
@@ -610,12 +757,19 @@ export function App() {
                     <tbody>
                       {systems.map((sys) => (
                         <tr key={sys.id}>
-                          <td className="mono">{sys.code}</td>
+                          <td className="mono" style={{ fontWeight: 700 }}>{sys.code}</td>
                           <td>
                             <strong>{sys.name}</strong>
                             <div className="muted">{sys.description}</div>
                           </td>
                           <td>{sys.ownerEmail}</td>
+                          <td>
+                            <div className="row">
+                              {(sys.envKeys ?? []).length === 0 && <span className="muted">—</span>}
+                              {(sys.envKeys ?? []).map((ek) => <span key={ek} className="badge">{ek}</span>)}
+                            </div>
+                          </td>
+                          <td className="mono muted">{sys.notifyGroupId || '—'}</td>
                           <td>{sys.serviceCount}</td>
                           <td>
                             <div className="row">
@@ -633,7 +787,65 @@ export function App() {
 
               <div className="card">
                 <div className="card-header">
-                  <h2 className="card-title">Services &amp; Environment Matrix</h2>
+                  <h2 className="card-title">Environments (Kubernetes / VM)</h2>
+                </div>
+                <form className="form-grid" onSubmit={handleCreateEnvironment} style={{ marginBottom: 14 }}>
+                  <div className="field">
+                    <label>Key</label>
+                    <input className="input mono" placeholder="prod-vm" value={newEnv.key} onChange={(e) => setNewEnv({ ...newEnv, key: e.target.value })} required />
+                  </div>
+                  <div className="field">
+                    <label>Name</label>
+                    <input className="input" placeholder="Production VM" value={newEnv.name} onChange={(e) => setNewEnv({ ...newEnv, name: e.target.value })} required />
+                  </div>
+                  <div className="field">
+                    <label>Runtime</label>
+                    <select className="select" value={newEnv.runtimeType} onChange={(e) => setNewEnv({ ...newEnv, runtimeType: e.target.value as 'k8s' | 'vm' })}>
+                      <option value="k8s">Kubernetes (k8s)</option>
+                      <option value="vm">Virtual Machine (vm)</option>
+                    </select>
+                  </div>
+                  <div className="field">
+                    <label>Config JSON</label>
+                    <input className="input mono" placeholder='{"cluster":"prod-k8s","namespace":"default"}' value={newEnv.runtimeConfigJson} onChange={(e) => setNewEnv({ ...newEnv, runtimeConfigJson: e.target.value })} />
+                  </div>
+                  <div className="field">
+                    <label className="row" style={{ cursor: 'pointer', paddingBottom: 8 }}>
+                      <input type="checkbox" checked={newEnv.requiresApproval} onChange={(e) => setNewEnv({ ...newEnv, requiresApproval: e.target.checked })} />
+                      <span>Requires Approval</span>
+                    </label>
+                  </div>
+                  <button type="submit" className="btn btn-primary">Add Environment</button>
+                </form>
+                <div className="table-wrap">
+                  <table>
+                    <thead>
+                      <tr>
+                        <th>Key</th>
+                        <th>Name</th>
+                        <th>Runtime</th>
+                        <th>Approval</th>
+                        <th>Target Config</th>
+                      </tr>
+                    </thead>
+                    <tbody>
+                      {environments.map((env) => (
+                        <tr key={env.id}>
+                          <td className="mono">{env.key}</td>
+                          <td>{env.name}</td>
+                          <td><span className={`badge ${env.runtimeType === 'vm' ? 'badge-warning' : 'badge-primary'}`}>{env.runtimeType === 'vm' ? 'VM' : 'K8s'}</span></td>
+                          <td>{env.requiresApproval ? 'Required' : 'No'}</td>
+                          <td className="mono muted">{env.runtimeConfigJson ?? '{}'}</td>
+                        </tr>
+                      ))}
+                    </tbody>
+                  </table>
+                </div>
+              </div>
+
+              <div className="card">
+                <div className="card-header">
+                  <h2 className="card-title">Services &amp; Git Repositories</h2>
                 </div>
                 <form className="form-grid" onSubmit={handleCreateService} style={{ marginBottom: 14 }}>
                   <div className="field">
@@ -646,11 +858,23 @@ export function App() {
                   </div>
                   <div className="field">
                     <label>Slug</label>
-                    <input className="input" placeholder="invoice-api" value={newSvc.slug} onChange={(e) => setNewSvc({ ...newSvc, slug: e.target.value })} required />
+                    <input className="input mono" placeholder="invoice-api" value={newSvc.slug} onChange={(e) => setNewSvc({ ...newSvc, slug: e.target.value })} required />
                   </div>
                   <div className="field">
                     <label>Name</label>
                     <input className="input" placeholder="Invoice API" value={newSvc.name} onChange={(e) => setNewSvc({ ...newSvc, name: e.target.value })} required />
+                  </div>
+                  <div className="field">
+                    <label>Git Provider</label>
+                    <select className="select" value={newSvc.repoProvider} onChange={(e) => setNewSvc({ ...newSvc, repoProvider: e.target.value })}>
+                      <option value="github">github</option>
+                      <option value="gitlab">gitlab</option>
+                      <option value="simulated">simulated</option>
+                    </select>
+                  </div>
+                  <div className="field">
+                    <label>Git Repository URL</label>
+                    <input className="input mono" placeholder="https://github.com/org/repo" value={newSvc.repoRef} onChange={(e) => setNewSvc({ ...newSvc, repoRef: e.target.value })} />
                   </div>
                   <button type="submit" className="btn btn-primary">Add Service</button>
                 </form>
@@ -661,7 +885,7 @@ export function App() {
                       <tr>
                         <th>Service</th>
                         <th>System</th>
-                        <th>Provider</th>
+                        <th>Git Repository</th>
                         <th>Active Versions</th>
                         <th>Actions</th>
                       </tr>
@@ -674,7 +898,10 @@ export function App() {
                             <div className="mono muted">{svc.slug}</div>
                           </td>
                           <td>{svc.systemName}</td>
-                          <td><span className="badge">{svc.repoProvider} / {svc.deployProvider}</span></td>
+                          <td>
+                            <span className="badge" style={{ marginRight: 6 }}>{svc.repoProvider}</span>
+                            <span className="mono muted">{svc.repoRef || '—'}</span>
+                          </td>
                           <td>
                             <div className="row">
                               {svc.envStates.length === 0 && <span className="muted">No deploys yet</span>}
@@ -718,214 +945,309 @@ export function App() {
               ? releases
               : releases.filter((r) => r.statusKey === releaseStatusFilter);
             const selectedRelease = releases.find((r) => r.id === selectedReleaseId) ?? null;
+            const isQaOnly = Boolean(
+              currentUser &&
+                !currentUser.access.isSysAdmin &&
+                !currentUser.access.permissions.includes('*') &&
+                !currentUser.access.permissions.includes('release:create'),
+            );
 
-            return (
-              <>
+            if (releaseView === 'create') {
+              return (
                 <div className="card">
                   <div className="card-header">
                     <div className="row">
-                      <h2 className="card-title">Releases</h2>
-                      <select
-                        className="select"
-                        style={{ width: 'auto' }}
-                        value={releaseStatusFilter}
-                        onChange={(e) => setReleaseStatusFilter(e.target.value)}
-                      >
-                        <option value="all">All Statuses</option>
-                        <option value="draft">draft</option>
-                        <option value="pending_approval">pending_approval</option>
-                        <option value="approved">approved</option>
-                        <option value="deploying">deploying</option>
-                        <option value="released">released</option>
-                        <option value="rolled_back">rolled_back</option>
-                        <option value="rejected">rejected</option>
-                      </select>
+                      <button type="button" className="btn btn-sm" onClick={() => setReleaseView('list')}>
+                        ← Back to Releases
+                      </button>
+                      <h2 className="card-title">Create Release</h2>
                     </div>
-                    <button type="button" className="btn btn-primary" onClick={() => setShowCreateRelease(true)}>
-                      + Create Release
-                    </button>
                   </div>
-
-                  <div className="table-wrap">
-                    <table>
-                      <thead>
-                        <tr>
-                          <th>Key</th>
-                          <th>Title</th>
-                          <th>System</th>
-                          <th>Env</th>
-                          <th>Services</th>
-                          <th>Status</th>
-                          <th>Reporter</th>
-                          <th>Assignee</th>
-                        </tr>
-                      </thead>
-                      <tbody>
-                        {filteredReleases.length === 0 && (
-                          <tr>
-                            <td colSpan={8} className="muted" style={{ textAlign: 'center', padding: 24 }}>
-                              No releases found.
-                            </td>
-                          </tr>
-                        )}
-                        {filteredReleases.map((rel) => (
-                          <tr key={rel.id} className="ticket-row" onClick={() => setSelectedReleaseId(rel.id)}>
-                            <td className="mono" style={{ fontWeight: 700, color: 'var(--primary)' }}>{rel.releaseKey}</td>
-                            <td>
-                              <strong>{rel.title}</strong>
-                            </td>
-                            <td>{rel.systemName}</td>
-                            <td><span className="badge">{rel.envKey}</span></td>
-                            <td>
-                              <div className="row">
-                                {rel.items.map((item) => (
-                                  <span key={item.id} className="badge badge-primary mono">
-                                    {item.serviceSlug}@{item.targetVersion}
-                                  </span>
-                                ))}
-                              </div>
-                            </td>
-                            <td><span className={statusBadgeClass(rel.statusKey)}>{rel.statusKey}</span></td>
-                            <td className="muted">{rel.reporterEmail}</td>
-                            <td className="muted">{rel.assigneeEmail ?? '—'}</td>
-                          </tr>
-                        ))}
-                      </tbody>
-                    </table>
-                  </div>
+                  <form onSubmit={handleCreateRelease} style={{ maxWidth: 760 }}>
+                    <div className="form-grid">
+                      <div className="field">
+                        <label>System (Project)</label>
+                        <select className="select" value={newRel.systemId} onChange={(e) => setNewRel({ ...newRel, systemId: e.target.value })}>
+                          {systems.map((s) => <option key={s.id} value={s.id}>{s.name} ({s.code})</option>)}
+                        </select>
+                      </div>
+                      <div className="field">
+                        <label>Service</label>
+                        <select className="select" value={newRel.serviceId} onChange={(e) => setNewRel({ ...newRel, serviceId: e.target.value })}>
+                          {services.map((s) => <option key={s.id} value={s.id}>{s.slug}</option>)}
+                        </select>
+                      </div>
+                      <div className="field">
+                        <label>Target Environment</label>
+                        <select className="select" value={newRel.envKey} onChange={(e) => setNewRel({ ...newRel, envKey: e.target.value })}>
+                          {environments.map((ev) => <option key={ev.key} value={ev.key}>{ev.key} ({ev.runtimeType ?? 'k8s'})</option>)}
+                        </select>
+                      </div>
+                      <div className="field">
+                        <label>Target Version</label>
+                        <input className="input mono" value={newRel.targetVersion} onChange={(e) => setNewRel({ ...newRel, targetVersion: e.target.value })} required />
+                      </div>
+                    </div>
+                    <div className="field" style={{ marginTop: 14 }}>
+                      <label>Title</label>
+                      <input className="input" placeholder="Release summary" value={newRel.title} onChange={(e) => setNewRel({ ...newRel, title: e.target.value })} required />
+                    </div>
+                    <div className="field" style={{ marginTop: 14 }}>
+                      <label>Description</label>
+                      <textarea className="textarea" style={{ fontFamily: 'inherit', minHeight: 120 }} placeholder="Changes, migration notes, and rollout plan" value={newRel.description} onChange={(e) => setNewRel({ ...newRel, description: e.target.value })} />
+                    </div>
+                    <div className="row" style={{ marginTop: 18 }}>
+                      <button type="submit" className="btn btn-primary" disabled={isQaOnly}>Create Release</button>
+                      <button type="button" className="btn" onClick={() => setReleaseView('list')}>Cancel</button>
+                      {isQaOnly && <span className="muted">Your current role (QA) cannot create releases.</span>}
+                    </div>
+                  </form>
                 </div>
+              );
+            }
 
-                {showCreateRelease && (
-                  <div className="modal-backdrop" onClick={() => setShowCreateRelease(false)}>
-                    <form className="modal" onClick={(e) => e.stopPropagation()} onSubmit={handleCreateRelease}>
-                      <div className="modal-header">
-                        <h3 className="modal-title">Create Release</h3>
-                        <button type="button" className="btn btn-sm" onClick={() => setShowCreateRelease(false)}>Close</button>
-                      </div>
-                      <div className="form-grid">
-                        <div className="field">
-                          <label>System</label>
-                          <select className="select" value={newRel.systemId} onChange={(e) => setNewRel({ ...newRel, systemId: e.target.value })}>
-                            {systems.map((s) => <option key={s.id} value={s.id}>{s.name}</option>)}
-                          </select>
-                        </div>
-                        <div className="field">
-                          <label>Service</label>
-                          <select className="select" value={newRel.serviceId} onChange={(e) => setNewRel({ ...newRel, serviceId: e.target.value })}>
-                            {services.map((s) => <option key={s.id} value={s.id}>{s.slug}</option>)}
-                          </select>
-                        </div>
-                        <div className="field">
-                          <label>Environment</label>
-                          <select className="select" value={newRel.envKey} onChange={(e) => setNewRel({ ...newRel, envKey: e.target.value })}>
-                            {environments.map((ev) => <option key={ev.key} value={ev.key}>{ev.key}</option>)}
-                          </select>
-                        </div>
-                        <div className="field">
-                          <label>Target Version</label>
-                          <input className="input mono" value={newRel.targetVersion} onChange={(e) => setNewRel({ ...newRel, targetVersion: e.target.value })} required />
-                        </div>
-                      </div>
-                      <div className="field" style={{ marginTop: 10 }}>
-                        <label>Title</label>
-                        <input className="input" placeholder="Release summary" value={newRel.title} onChange={(e) => setNewRel({ ...newRel, title: e.target.value })} required />
-                      </div>
-                      <div className="field" style={{ marginTop: 10 }}>
-                        <label>Description</label>
-                        <textarea className="textarea" style={{ fontFamily: 'inherit' }} placeholder="Changes and rollout notes" value={newRel.description} onChange={(e) => setNewRel({ ...newRel, description: e.target.value })} />
-                      </div>
-                      <div className="modal-footer">
-                        <button type="button" className="btn" onClick={() => setShowCreateRelease(false)}>Cancel</button>
-                        <button type="submit" className="btn btn-primary">Create Release</button>
-                      </div>
-                    </form>
+            if (releaseView === 'detail' && selectedRelease) {
+              return (
+                <>
+                  <div className="row" style={{ justifyContent: 'space-between' }}>
+                    <button type="button" className="btn btn-sm" onClick={() => setReleaseView('list')}>
+                      ← Back to Releases
+                    </button>
+                    <div className="row">
+                      <span className="mono" style={{ fontWeight: 700, color: 'var(--primary)' }}>{selectedRelease.releaseKey}</span>
+                      <span className={statusBadgeClass(selectedRelease.statusKey)}>{selectedRelease.statusKey}</span>
+                    </div>
                   </div>
-                )}
 
-                {selectedRelease && (
-                  <div className="modal-backdrop" onClick={() => setSelectedReleaseId(null)}>
-                    <div className="modal modal-lg" onClick={(e) => e.stopPropagation()}>
-                      <div className="modal-header">
-                        <div>
-                          <div className="row">
-                            <span className="mono" style={{ fontWeight: 700 }}>{selectedRelease.releaseKey}</span>
-                            <span className={statusBadgeClass(selectedRelease.statusKey)}>{selectedRelease.statusKey}</span>
-                            <span className="badge">{selectedRelease.envKey}</span>
-                            <span className="muted">{selectedRelease.systemName}</span>
+                  <div className="detail-layout">
+                    <div style={{ display: 'flex', flexDirection: 'column', gap: 16 }}>
+                      <div className="card">
+                        <h2 style={{ margin: '0 0 8px', fontSize: 22 }}>{selectedRelease.title}</h2>
+                        <p className="muted" style={{ margin: 0, fontSize: 14, lineHeight: 1.6 }}>
+                          {selectedRelease.description || 'No description provided.'}
+                        </p>
+                      </div>
+
+                      <div className="card">
+                        <h3 className="card-title" style={{ marginBottom: 12 }}>Services &amp; Versions</h3>
+                        <div className="table-wrap">
+                          <table>
+                            <thead>
+                              <tr>
+                                <th>Service</th>
+                                <th>Previous Version</th>
+                                <th>Target Version</th>
+                              </tr>
+                            </thead>
+                            <tbody>
+                              {selectedRelease.items.map((item) => (
+                                <tr key={item.id}>
+                                  <td className="mono"><strong>{item.serviceSlug}</strong></td>
+                                  <td className="mono muted">{item.previousVersion || '—'}</td>
+                                  <td className="mono"><span className="badge badge-primary">{item.targetVersion}</span></td>
+                                </tr>
+                              ))}
+                            </tbody>
+                          </table>
+                        </div>
+                      </div>
+
+                      <div className="card">
+                        <h3 className="card-title" style={{ marginBottom: 12 }}>Deployment Runs</h3>
+                        {selectedRelease.deployments.length === 0 ? (
+                          <div className="muted">No deployments triggered yet.</div>
+                        ) : (
+                          <div className="table-wrap">
+                            <table>
+                              <thead>
+                                <tr>
+                                  <th>Run ID</th>
+                                  <th>Env</th>
+                                  <th>Version</th>
+                                  <th>Status</th>
+                                  <th>Artifacts</th>
+                                </tr>
+                              </thead>
+                              <tbody>
+                                {selectedRelease.deployments.map((d) => (
+                                  <tr key={d.id}>
+                                    <td className="mono">{d.id.slice(0, 8)}</td>
+                                    <td><span className="badge">{d.envKey}</span></td>
+                                    <td className="mono">{d.version}</td>
+                                    <td><span className={statusBadgeClass(d.status)}>{d.status}</span></td>
+                                    <td>
+                                      <div className="row">
+                                        <button type="button" className="btn btn-sm" onClick={() => handleViewDeploymentArtifact(d.id, 'logs')}>Logs</button>
+                                        <button type="button" className="btn btn-sm" onClick={() => handleViewDeploymentArtifact(d.id, 'snapshot')}>Snapshot</button>
+                                      </div>
+                                    </td>
+                                  </tr>
+                                ))}
+                              </tbody>
+                            </table>
                           </div>
-                          <h3 className="modal-title" style={{ marginTop: 6 }}>{selectedRelease.title}</h3>
-                          {selectedRelease.description && (
-                            <p className="muted" style={{ margin: '6px 0 0' }}>{selectedRelease.description}</p>
-                          )}
+                        )}
+                      </div>
+                    </div>
+
+                    <div style={{ display: 'flex', flexDirection: 'column', gap: 16 }}>
+                      <div className="card">
+                        <h3 className="card-title" style={{ marginBottom: 10 }}>Workflow Actions</h3>
+                        <div style={{ display: 'flex', flexDirection: 'column', gap: 8 }}>
+                          {selectedRelease.availableTransitions.map((tr) => (
+                            <button
+                              key={tr.transitionKey}
+                              type="button"
+                              className={`btn ${tr.transitionKey === 'rollback' || tr.transitionKey.includes('reject') ? 'btn-danger' : tr.allowed ? 'btn-primary' : ''}`}
+                              disabled={!tr.allowed}
+                              title={tr.reason ?? `Move to ${tr.toStatusKey}`}
+                              onClick={() => handleTransition(selectedRelease.id, tr.transitionKey)}
+                              style={{ justifyContent: 'space-between' }}
+                            >
+                              <span>{tr.name}</span>
+                              <span className="mono" style={{ fontSize: 11, opacity: 0.8 }}>→ {tr.toStatusKey}</span>
+                            </button>
+                          ))}
                         </div>
-                        <button type="button" className="btn btn-sm" onClick={() => setSelectedReleaseId(null)}>Close</button>
-                      </div>
-
-                      <div className="row" style={{ marginBottom: 12 }}>
-                        <span className="muted">Reporter: {selectedRelease.reporterEmail}</span>
-                        <span className="muted">· Assignee: {selectedRelease.assigneeEmail ?? '—'}</span>
-                        <span className="muted">· Workflow: {selectedRelease.workflowName}</span>
-                      </div>
-
-                      <div className="row" style={{ marginBottom: 14 }}>
-                        {selectedRelease.items.map((item) => (
-                          <span key={item.id} className="badge badge-primary mono">
-                            {item.serviceSlug}: {item.previousVersion || 'none'} → {item.targetVersion}
-                          </span>
-                        ))}
-                      </div>
-
-                      <div className="row">
-                        {selectedRelease.availableTransitions.map((tr) => (
-                          <button
-                            key={tr.transitionKey}
-                            type="button"
-                            className={`btn btn-sm ${tr.transitionKey === 'rollback' ? 'btn-danger' : tr.allowed ? 'btn-primary' : ''}`}
-                            disabled={!tr.allowed}
-                            title={tr.reason ?? `Move to ${tr.toStatusKey}`}
-                            onClick={() => handleTransition(selectedRelease.id, tr.transitionKey)}
-                          >
-                            {tr.name}
-                          </button>
-                        ))}
-                      </div>
-                      {selectedRelease.availableTransitions.some((t) => !t.allowed) && (
-                        <div className="muted" style={{ marginTop: 8 }}>
-                          Unavailable: {selectedRelease.availableTransitions.filter((t) => !t.allowed).map((t) => `${t.name} (${t.reason})`).join(' · ')}
-                        </div>
-                      )}
-
-                      {selectedRelease.deployments.length > 0 && (
-                        <div style={{ marginTop: 16, paddingTop: 12, borderTop: '1px solid var(--border)' }}>
-                          <div className="muted" style={{ marginBottom: 8, fontWeight: 600 }}>Deployment Runs</div>
-                          <div className="row">
-                            {selectedRelease.deployments.map((d) => (
-                              <div key={d.id} className="row" style={{ background: 'var(--bg)', padding: '6px 10px', borderRadius: 8, border: '1px solid var(--border)' }}>
-                                <span className={statusBadgeClass(d.status)}>{d.status}</span>
-                                <span className="mono">{d.version}</span>
-                                <button type="button" className="btn btn-sm" onClick={() => handleViewDeploymentArtifact(d.id, 'logs')}>Logs</button>
-                                <button type="button" className="btn btn-sm" onClick={() => handleViewDeploymentArtifact(d.id, 'snapshot')}>Snapshot</button>
-                              </div>
+                        {selectedRelease.availableTransitions.some((t) => !t.allowed) && (
+                          <div className="muted" style={{ marginTop: 10 }}>
+                            {selectedRelease.availableTransitions.filter((t) => !t.allowed).map((t) => (
+                              <div key={t.transitionKey}>• {t.name}: {t.reason}</div>
                             ))}
                           </div>
-                        </div>
-                      )}
-                    </div>
-                  </div>
-                )}
-
-                {artifactView && (
-                  <div className="modal-backdrop" onClick={() => setArtifactView(null)}>
-                    <div className="modal modal-lg" onClick={(e) => e.stopPropagation()}>
-                      <div className="modal-header">
-                        <h3 className="modal-title">{artifactView.title}</h3>
-                        <button type="button" className="btn btn-sm" onClick={() => setArtifactView(null)}>Close</button>
+                        )}
                       </div>
-                      <pre className="code-block">{artifactView.body}</pre>
+
+                      <div className="card">
+                        <h3 className="card-title" style={{ marginBottom: 8 }}>Details</h3>
+                        <div className="detail-meta-row">
+                          <span className="muted">System</span>
+                          <strong>{selectedRelease.systemName}</strong>
+                        </div>
+                        <div className="detail-meta-row">
+                          <span className="muted">Environment</span>
+                          <span className="badge">{selectedRelease.envKey}</span>
+                        </div>
+                        <div className="detail-meta-row">
+                          <span className="muted">Workflow</span>
+                          <span>{selectedRelease.workflowName}</span>
+                        </div>
+                        <div className="detail-meta-row">
+                          <span className="muted">Reporter</span>
+                          <span className="mono">{selectedRelease.reporterEmail}</span>
+                        </div>
+                        <div className="detail-meta-row">
+                          <span className="muted">Assignee</span>
+                          <span className="mono">{selectedRelease.assigneeEmail ?? '—'}</span>
+                        </div>
+                      </div>
                     </div>
                   </div>
-                )}
-              </>
+
+                  {artifactView && (
+                    <div className="modal-backdrop" onClick={() => setArtifactView(null)}>
+                      <div className="modal modal-lg" onClick={(e) => e.stopPropagation()}>
+                        <div className="modal-header">
+                          <h3 className="modal-title">{artifactView.title}</h3>
+                          <button type="button" className="btn btn-sm" onClick={() => setArtifactView(null)}>Close</button>
+                        </div>
+                        <pre className="code-block">{artifactView.body}</pre>
+                      </div>
+                    </div>
+                  )}
+                </>
+              );
+            }
+
+            return (
+              <div className="card">
+                <div className="card-header">
+                  <div className="row">
+                    <h2 className="card-title">Releases</h2>
+                    <select
+                      className="select"
+                      style={{ width: 'auto' }}
+                      value={releaseStatusFilter}
+                      onChange={(e) => setReleaseStatusFilter(e.target.value)}
+                    >
+                      <option value="all">All Statuses</option>
+                      <option value="draft">draft</option>
+                      <option value="staging_deploying">staging_deploying</option>
+                      <option value="qa_review">qa_review</option>
+                      <option value="pending_approval">pending_approval</option>
+                      <option value="approved">approved</option>
+                      <option value="deploying">deploying</option>
+                      <option value="released">released</option>
+                      <option value="rolled_back">rolled_back</option>
+                      <option value="rejected">rejected</option>
+                    </select>
+                  </div>
+                  <button
+                    type="button"
+                    className="btn btn-primary"
+                    disabled={isQaOnly}
+                    title={isQaOnly ? 'QA role cannot create releases' : 'Create a new release'}
+                    onClick={() => setReleaseView('create')}
+                  >
+                    + Create Release
+                  </button>
+                </div>
+
+                <div className="table-wrap">
+                  <table>
+                    <thead>
+                      <tr>
+                        <th>Key</th>
+                        <th>Title</th>
+                        <th>System</th>
+                        <th>Env</th>
+                        <th>Services</th>
+                        <th>Status</th>
+                        <th>Reporter</th>
+                        <th>Assignee</th>
+                      </tr>
+                    </thead>
+                    <tbody>
+                      {filteredReleases.length === 0 && (
+                        <tr>
+                          <td colSpan={8} className="muted" style={{ textAlign: 'center', padding: 24 }}>
+                            No releases found.
+                          </td>
+                        </tr>
+                      )}
+                      {filteredReleases.map((rel) => (
+                        <tr
+                          key={rel.id}
+                          className="ticket-row"
+                          onClick={() => {
+                            setSelectedReleaseId(rel.id);
+                            setReleaseView('detail');
+                          }}
+                        >
+                          <td className="mono" style={{ fontWeight: 700, color: 'var(--primary)' }}>{rel.releaseKey}</td>
+                          <td>
+                            <strong>{rel.title}</strong>
+                          </td>
+                          <td>{rel.systemName}</td>
+                          <td><span className="badge">{rel.envKey}</span></td>
+                          <td>
+                            <div className="row">
+                              {rel.items.map((item) => (
+                                <span key={item.id} className="badge badge-primary mono">
+                                  {item.serviceSlug}@{item.targetVersion}
+                                </span>
+                              ))}
+                            </div>
+                          </td>
+                          <td><span className={statusBadgeClass(rel.statusKey)}>{rel.statusKey}</span></td>
+                          <td className="muted">{rel.reporterEmail}</td>
+                          <td className="muted">{rel.assigneeEmail ?? '—'}</td>
+                        </tr>
+                      ))}
+                    </tbody>
+                  </table>
+                </div>
+              </div>
             );
           })()}
 

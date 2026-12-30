@@ -96,10 +96,26 @@ describe('fluxa-api end-to-end IDP flows', () => {
     expect(stripe?.source).toBe('system');
   });
 
-  it('executes full release workflow with RBAC, guard rule, deploy snapshot, and rollback', async () => {
+  it('executes full release workflow with Staging, QA gate, Tech Leader approval, deploy snapshot, and rollback', async () => {
     const app = createApp();
     const devToken = await demoLogin(app, 'dev@fluxa.dev');
+    const qaToken = await demoLogin(app, 'qa@fluxa.dev');
     const leadToken = await demoLogin(app, 'lead@fluxa.dev');
+
+    // QA CANNOT create a release
+    const qaCreate = await app.request('/api/releases', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${qaToken}` },
+      body: JSON.stringify({
+        systemId: 'sys-payments',
+        workflowId: 'wf-golden-path',
+        envKey: 'prod',
+        title: 'QA should be blocked',
+        description: '',
+        services: [{ serviceId: 'svc-checkout-api', targetVersion: 'v1.4.0' }],
+      }),
+    });
+    expect(qaCreate.status).toBe(403);
 
     // Dev creates release
     const createRes = await app.request('/api/releases', {
@@ -118,15 +134,39 @@ describe('fluxa-api end-to-end IDP flows', () => {
     const created = (await createRes.json()) as { id: string; statusKey: string };
     expect(created.statusKey).toBe('draft');
 
-    // Dev submits for approval
-    const submitRes = await app.request(`/api/releases/${created.id}/transition`, {
+    // Dev deploys to staging
+    const stagingRes = await app.request(`/api/releases/${created.id}/transition`, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${devToken}` },
-      body: JSON.stringify({ transitionKey: 'submit' }),
+      body: JSON.stringify({ transitionKey: 'deploy_staging' }),
     });
-    expect(submitRes.status).toBe(200);
+    expect(stagingRes.status).toBe(200);
 
-    // Dev cannot self-approve
+    // Dev submits for QA
+    const submitQa = await app.request(`/api/releases/${created.id}/transition`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${devToken}` },
+      body: JSON.stringify({ transitionKey: 'submit_qa' }),
+    });
+    expect(submitQa.status).toBe(200);
+
+    // Dev cannot QA approve
+    const devQaApprove = await app.request(`/api/releases/${created.id}/transition`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${devToken}` },
+      body: JSON.stringify({ transitionKey: 'qa_approve' }),
+    });
+    expect(devQaApprove.status).toBe(403);
+
+    // QA approves QA gate
+    const qaApprove = await app.request(`/api/releases/${created.id}/transition`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${qaToken}` },
+      body: JSON.stringify({ transitionKey: 'qa_approve' }),
+    });
+    expect(qaApprove.status).toBe(200);
+
+    // Dev cannot self-approve prod
     const selfApprove = await app.request(`/api/releases/${created.id}/transition`, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${devToken}` },
@@ -134,7 +174,7 @@ describe('fluxa-api end-to-end IDP flows', () => {
     });
     expect(selfApprove.status).toBe(403);
 
-    // Lead approves
+    // Tech Leader approves prod
     const approveRes = await app.request(`/api/releases/${created.id}/transition`, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${leadToken}` },
@@ -142,7 +182,7 @@ describe('fluxa-api end-to-end IDP flows', () => {
     });
     expect(approveRes.status).toBe(200);
 
-    // Deploy triggers artifact snapshot & log creation
+    // Deploy prod triggers artifact snapshot & log creation
     const deployRes = await app.request(`/api/releases/${created.id}/transition`, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${leadToken}` },
@@ -168,6 +208,12 @@ describe('fluxa-api end-to-end IDP flows', () => {
       body: JSON.stringify({ transitionKey: 'rollback' }),
     });
     expect(rbRes.status).toBe(200);
+
+    // Dashboard summary supports 7d and 30d buckets
+    const stats7 = (await (await app.request('/api/dashboard/summary?range=7d')).json()) as { releaseStats: unknown[] };
+    const stats30 = (await (await app.request('/api/dashboard/summary?range=30d')).json()) as { releaseStats: unknown[] };
+    expect(stats7.releaseStats.length).toBe(7);
+    expect(stats30.releaseStats.length).toBe(30);
 
     // Verify audit trail recorded
     const auditRes = await app.request('/api/audit-logs');

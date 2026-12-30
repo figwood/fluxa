@@ -51,6 +51,8 @@ export const systems = sqliteTable('systems', {
   name: text('name').notNull(),
   description: text('description').notNull().default(''),
   ownerEmail: text('owner_email').notNull(),
+  envKeysJson: text('env_keys_json').notNull().default('[]'),
+  notifyGroupId: text('notify_group_id').notNull().default(''),
   createdAt: integer('created_at', { mode: 'timestamp_ms' }).notNull(),
 });
 
@@ -75,6 +77,8 @@ export const environments = sqliteTable('environments', {
   name: text('name').notNull(),
   sortOrder: integer('sort_order').notNull().default(0),
   requiresApproval: integer('requires_approval', { mode: 'boolean' }).notNull().default(false),
+  runtimeType: text('runtime_type').notNull().default('k8s'), // k8s | vm
+  runtimeConfigJson: text('runtime_config_json').notNull().default('{}'),
 });
 
 export const services = sqliteTable(

@@ -33,6 +33,8 @@ export interface StoredEnvironment {
   name: string;
   sortOrder: number;
   requiresApproval: boolean;
+  runtimeType: 'k8s' | 'vm';
+  runtimeConfigJson: string;
 }
 
 export interface StoredSystem {
@@ -41,6 +43,8 @@ export interface StoredSystem {
   name: string;
   description: string;
   ownerEmail: string;
+  envKeys: string[];
+  notifyGroupId: string;
   createdAt: number;
 }
 

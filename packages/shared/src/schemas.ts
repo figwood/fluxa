@@ -39,7 +39,11 @@ export const createEnvironmentSchema = z.object({
   name: z.string().min(1).max(64),
   sortOrder: z.number().int().min(0).max(1000).default(0),
   requiresApproval: z.boolean().default(false),
+  runtimeType: z.enum(['k8s', 'vm']).default('k8s'),
+  runtimeConfigJson: z.string().max(4000).default('{}'),
 });
+
+export const updateEnvironmentSchema = createEnvironmentSchema.omit({ key: true }).partial();
 
 export const createSystemSchema = z.object({
   code: z
@@ -50,6 +54,8 @@ export const createSystemSchema = z.object({
   name: z.string().min(1).max(100),
   description: z.string().max(500).default(''),
   ownerEmail: z.string().email(),
+  envKeys: z.array(environmentKeySchema).default([]),
+  notifyGroupId: z.string().max(128).default(''),
 });
 
 export const updateSystemSchema = createSystemSchema.partial();

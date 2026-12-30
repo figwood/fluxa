@@ -1,13 +1,16 @@
-name: Deploy Fluxa to Cloudflare Workers
+name: CI
 
 on:
   push:
     branches:
       - main
+  pull_request:
+    branches:
+      - main
   workflow_dispatch:
 
 jobs:
-  deploy:
+  verify:
     runs-on: ubuntu-latest
     steps:
       - name: Checkout repository
@@ -32,9 +35,3 @@ jobs:
 
       - name: Build API & Web SPA
         run: pnpm build
-
-      - name: Deploy to Cloudflare Workers
-        uses: cloudflare/wrangler-action@v3
-        with:
-          apiToken: ${{ secrets.CLOUDFLARE_API_TOKEN }}
-          accountId: 0c1aa8fc7b9577103a3cd14708174b55

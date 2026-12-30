@@ -1,0 +1,30 @@
+{
+  "name": "@fluxa/api",
+  "version": "0.1.0",
+  "type": "module",
+  "scripts": {
+    "dev": "echo \"Run with Cloudflare CLI: cf dev (from apps/api)\"",
+    "build": "tsc --noEmit && pnpm run bundle:worker && pnpm run bundle:node",
+    "bundle:worker": "esbuild src/index.ts --bundle --format=esm --platform=neutral --target=es2022 --outfile=dist/worker.js",
+    "bundle:node": "esbuild src/node.ts --bundle --format=esm --platform=node --target=node22 --outfile=dist/node.js",
+    "start": "node dist/node.js",
+    "typecheck": "tsc --noEmit",
+    "test": "vitest run"
+  },
+  "dependencies": {
+    "@fluxa/db": "workspace:*",
+    "@fluxa/providers": "workspace:*",
+    "@fluxa/shared": "workspace:*",
+    "@hono/node-server": "^1.13.8",
+    "drizzle-orm": "^0.39.3",
+    "hono": "^4.7.0",
+    "zod": "^3.24.2"
+  },
+  "devDependencies": {
+    "@cloudflare/workers-types": "^4.20250214.0",
+    "@types/node": "^22.13.0",
+    "esbuild": "^0.25.0",
+    "typescript": "^5.8.0",
+    "vitest": "^3.1.0"
+  }
+}

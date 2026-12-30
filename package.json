@@ -1,0 +1,22 @@
+{
+  "name": "fluxa",
+  "private": true,
+  "version": "0.1.0",
+  "description": "Cloudflare-native Internal Developer Platform (IDP) for self-service releases, workflow governance, and config management.",
+  "packageManager": "pnpm@12.21.0",
+  "engines": {
+    "node": ">=22.18.0"
+  },
+  "scripts": {
+    "dev:api": "pnpm --filter @fluxa/api dev",
+    "dev:web": "pnpm --filter @fluxa/web dev",
+    "build": "pnpm -r build",
+    "typecheck": "pnpm -r typecheck",
+    "test": "pnpm -r test",
+    "db:generate": "pnpm --filter @fluxa/db generate"
+  },
+  "devDependencies": {
+    "typescript": "^5.8.0",
+    "vitest": "^3.1.0"
+  }
+}

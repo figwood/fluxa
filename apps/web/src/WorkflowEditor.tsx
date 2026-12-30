@@ -1,4 +1,4 @@
-import { useRef, useState } from 'react';
+import { useMemo, useRef, useState } from 'react';
 import { apiRequest } from './api';
 
 export interface WorkflowStatusItem {
@@ -29,16 +29,95 @@ export interface WorkflowData {
   transitions: WorkflowTransitionItem[];
 }
 
-const NODE_W = 146;
-const NODE_H = 82;
-const PAD_X = 32;
-const PAD_Y = 36;
+const NODE_W = 176;
+const NODE_H = 64;
+const COL_GAP = 256;
+const ROW_GAP = 128;
+const PAD_X = 96;
+const PAD_TOP = 92; // space for START dot + arrow
+const PAD_BOTTOM = 64;
 
-function badgeClassForCategory(cat: string) {
-  if (cat === 'done') return 'badge badge-success';
-  if (cat === 'approval' || cat === 'deploying') return 'badge badge-warning';
-  if (cat === 'failed') return 'badge badge-danger';
-  return 'badge badge-primary';
+function computeTopDownLayout(workflow: WorkflowData): Record<string, { x: number; y: number }> {
+  const byKey = new Map(workflow.statuses.map((s) => [s.statusKey, s]));
+  const adj = new Map<string, string[]>();
+  for (const s of workflow.statuses) adj.set(s.statusKey, []);
+  for (const tr of workflow.transitions) {
+    const froms = tr.fromStatusKey.split(',').map((k) => k.trim()).filter(Boolean);
+    for (const f of froms) {
+      if (byKey.has(f) && byKey.has(tr.toStatusKey)) {
+        const list = adj.get(f)!;
+        if (!list.includes(tr.toStatusKey)) list.push(tr.toStatusKey);
+      }
+    }
+  }
+
+  // BFS depth from startStatusKey
+  const level = new Map<string, number>();
+  const queue: string[] = [];
+  if (byKey.has(workflow.startStatusKey)) {
+    level.set(workflow.startStatusKey, 0);
+    queue.push(workflow.startStatusKey);
+  }
+  while (queue.length > 0) {
+    const cur = queue.shift()!;
+    const curLvl = level.get(cur)!;
+    for (const nxt of adj.get(cur) ?? []) {
+      const nxtStatus = byKey.get(nxt)!;
+      // Keep failed/branch statuses close to their source instead of pushing them deep
+      if (nxtStatus.category === 'failed' && !level.has(nxt)) {
+        level.set(nxt, curLvl);
+        continue;
+      }
+      if (!level.has(nxt)) {
+        level.set(nxt, curLvl + 1);
+        queue.push(nxt);
+      }
+    }
+  }
+
+  // Assign any disconnected nodes
+  let maxLvl = Math.max(0, ...Array.from(level.values()));
+  for (const s of workflow.statuses) {
+    if (!level.has(s.statusKey)) {
+      maxLvl += 1;
+      level.set(s.statusKey, maxLvl);
+    }
+  }
+
+  // Group into rows by level, ordering primary spine nodes first (col 0) and failed/side nodes to the right
+  const rows = new Map<number, WorkflowStatusItem[]>();
+  for (const s of workflow.statuses) {
+    const lvl = level.get(s.statusKey) ?? 0;
+    const arr = rows.get(lvl) ?? [];
+    arr.push(s);
+    rows.set(lvl, arr);
+  }
+
+  const positions: Record<string, { x: number; y: number }> = {};
+  for (const [lvl, list] of rows.entries()) {
+    list.sort((a, b) => {
+      const aSide = a.category === 'failed' ? 1 : 0;
+      const bSide = b.category === 'failed' ? 1 : 0;
+      return aSide - bSide;
+    });
+    list.forEach((s, colIdx) => {
+      positions[s.id] = {
+        x: colIdx * COL_GAP + 60,
+        y: lvl * ROW_GAP,
+      };
+    });
+  }
+
+  return positions;
+}
+
+function isLegacyHorizontalLayout(statuses: WorkflowStatusItem[]): boolean {
+  if (statuses.length < 3) return false;
+  const xs = statuses.map((s) => s.posX);
+  const ys = statuses.map((s) => s.posY);
+  const spanX = Math.max(...xs) - Math.min(...xs);
+  const spanY = Math.max(...ys) - Math.min(...ys);
+  return spanX > 300 && spanY < 220;
 }
 
 interface Props {
@@ -50,6 +129,7 @@ interface Props {
 export function WorkflowEditor({ workflow, onRefresh, onNotify }: Props) {
   const [selectedNodeId, setSelectedNodeId] = useState<string | null>(null);
   const [selectedEdgeId, setSelectedEdgeId] = useState<string | null>(null);
+  const [showLabels, setShowLabels] = useState(true);
   const [localPositions, setLocalPositions] = useState<Record<string, { x: number; y: number }>>({});
   const dragRef = useRef<{ id: string; startX: number; startY: number; origX: number; origY: number; moved: boolean } | null>(null);
 
@@ -68,7 +148,6 @@ export function WorkflowEditor({ workflow, onRefresh, onNotify }: Props) {
 
   const [editNodeName, setEditNodeName] = useState('');
   const [editNodeCat, setEditNodeCat] = useState('in_progress');
-
   const [editEdge, setEditEdge] = useState<{
     name: string;
     fromStatusKey: string;
@@ -77,23 +156,31 @@ export function WorkflowEditor({ workflow, onRefresh, onNotify }: Props) {
     guardRuleText: string;
   } | null>(null);
 
-  const getPos = (s: WorkflowStatusItem, idx: number) => {
+  const autoPositions = useMemo(() => computeTopDownLayout(workflow), [workflow]);
+  const useAutoFallback = useMemo(() => isLegacyHorizontalLayout(workflow.statuses), [workflow.statuses]);
+
+  const getPos = (s: WorkflowStatusItem) => {
     const local = localPositions[s.id];
     if (local) return local;
-    const x = s.posX || (idx % 5) * 180;
-    const y = s.posY || Math.floor(idx / 5) * 140;
-    return { x, y };
+    if (useAutoFallback) return autoPositions[s.id] ?? { x: 60, y: 0 };
+    return { x: s.posX, y: s.posY };
   };
 
+  // Normalize coordinates onto the canvas with padding
+  const rawList = workflow.statuses.map((s) => ({ s, p: getPos(s) }));
+  const minX = Math.min(0, ...rawList.map((item) => item.p.x));
+  const minY = Math.min(0, ...rawList.map((item) => item.p.y));
+
   const posMap = new Map<string, { x: number; y: number; status: WorkflowStatusItem }>();
-  let maxX = 860;
-  let maxY = 260;
-  workflow.statuses.forEach((s, idx) => {
-    const p = getPos(s, idx);
-    posMap.set(s.statusKey, { x: p.x + PAD_X, y: p.y + PAD_Y, status: s });
-    maxX = Math.max(maxX, p.x + PAD_X + NODE_W + 60);
-    maxY = Math.max(maxY, p.y + PAD_Y + NODE_H + 60);
-  });
+  let maxRight = 560;
+  let maxBottom = 380;
+  for (const { s, p } of rawList) {
+    const cx = p.x - minX + PAD_X;
+    const cy = p.y - minY + PAD_TOP;
+    posMap.set(s.statusKey, { x: cx, y: cy, status: s });
+    maxRight = Math.max(maxRight, cx + NODE_W + 130);
+    maxBottom = Math.max(maxBottom, cy + NODE_H + PAD_BOTTOM);
+  }
 
   function selectNode(s: WorkflowStatusItem) {
     setSelectedEdgeId(null);
@@ -115,9 +202,30 @@ export function WorkflowEditor({ workflow, onRefresh, onNotify }: Props) {
     });
   }
 
-  function handleNodePointerDown(e: React.PointerEvent, s: WorkflowStatusItem, idx: number) {
+  async function handleAutoLayout() {
+    const layout = computeTopDownLayout(workflow);
+    setLocalPositions(layout);
+    try {
+      await Promise.all(
+        workflow.statuses.map((s) => {
+          const p = layout[s.id];
+          if (!p) return Promise.resolve();
+          return apiRequest(`/api/workflows/${workflow.id}/statuses/${s.id}`, {
+            method: 'PATCH',
+            body: JSON.stringify({ posX: p.x, posY: p.y }),
+          });
+        }),
+      );
+      await onRefresh();
+      onNotify('Auto-arranged workflow top to bottom');
+    } catch (err) {
+      onNotify(err instanceof Error ? err.message : 'Failed to save layout', true);
+    }
+  }
+
+  function handleNodePointerDown(e: React.PointerEvent, s: WorkflowStatusItem) {
     e.stopPropagation();
-    const p = getPos(s, idx);
+    const p = getPos(s);
     dragRef.current = { id: s.id, startX: e.clientX, startY: e.clientY, origX: p.x, origY: p.y, moved: false };
     (e.currentTarget as HTMLElement).setPointerCapture(e.pointerId);
   }
@@ -133,7 +241,7 @@ export function WorkflowEditor({ workflow, onRefresh, onNotify }: Props) {
     setLocalPositions((prev) => ({ ...prev, [drag.id]: { x, y } }));
   }
 
-  async function handleNodePointerUp(e: React.PointerEvent, s: WorkflowStatusItem) {
+  async function handleNodePointerUp(_e: React.PointerEvent, s: WorkflowStatusItem) {
     const drag = dragRef.current;
     dragRef.current = null;
     if (!drag) return;
@@ -229,8 +337,8 @@ export function WorkflowEditor({ workflow, onRefresh, onNotify }: Props) {
           statusKey: newStatus.statusKey,
           name: newStatus.name,
           category: newStatus.category,
-          posX: 180,
-          posY: 220,
+          posX: 60,
+          posY: workflow.statuses.length * 90,
         }),
       });
       setNewStatus({ statusKey: '', name: '', category: 'in_progress' });
@@ -276,8 +384,17 @@ export function WorkflowEditor({ workflow, onRefresh, onNotify }: Props) {
     }
   }
 
-  // Expand transitions into drawable edges
-  const edges: Array<{ key: string; tr: WorkflowTransitionItem; d: string; lx: number; ly: number }> = [];
+  // Smart top-to-bottom SVG edge routing (Jira style)
+  const edges: Array<{
+    key: string;
+    tr: WorkflowTransitionItem;
+    fromKey: string;
+    toKey: string;
+    d: string;
+    lx: number;
+    ly: number;
+  }> = [];
+
   for (const tr of workflow.transitions) {
     const to = posMap.get(tr.toStatusKey);
     if (!to) continue;
@@ -285,45 +402,124 @@ export function WorkflowEditor({ workflow, onRefresh, onNotify }: Props) {
       .split(',')
       .map((k) => k.trim())
       .filter(Boolean);
+
     fromKeys.forEach((fk, fIdx) => {
       const from = posMap.get(fk);
       if (!from) return;
-      const sx = from.x + NODE_W;
-      const sy = from.y + NODE_H / 2;
-      const tx = to.x;
-      const ty = to.y + NODE_H / 2;
-      const dx = Math.abs(tx - sx);
+
+      const fCx = from.x + NODE_W / 2;
+      const fCy = from.y + NODE_H / 2;
+      const tCx = to.x + NODE_W / 2;
+      const tCy = to.y + NODE_H / 2;
+      const sameRow = Math.abs(from.y - to.y) < 36;
+      const sameCol = Math.abs(from.x - to.x) < 40;
+      const goingDown = to.y > from.y + 36;
+      const goingUp = to.y < from.y - 36;
+
       let d: string;
       let lx: number;
       let ly: number;
-      if (tx > sx + 10) {
-        const cx = Math.max(40, dx * 0.45);
-        d = `M ${sx} ${sy} C ${sx + cx} ${sy}, ${tx - cx} ${ty}, ${tx} ${ty}`;
+
+      if (goingDown && sameCol) {
+        // Straight vertical spine arrow: bottom-center -> top-center
+        const sx = fCx;
+        const sy = from.y + NODE_H;
+        const tx = tCx;
+        const ty = to.y;
+        d = `M ${sx} ${sy} L ${tx} ${ty}`;
         lx = (sx + tx) / 2;
-        ly = (sy + ty) / 2 - 10;
-      } else {
-        // Vertical or loopback connection
-        const bx = from.x + NODE_W / 2;
-        const by = from.y + NODE_H;
-        const ex = to.x + NODE_W / 2;
-        const ey = to.y;
-        if (Math.abs(ey - by) > 20 && ey > by) {
-          d = `M ${bx} ${by} C ${bx} ${by + 30}, ${ex} ${ey - 30}, ${ex} ${ey}`;
-          lx = (bx + ex) / 2;
-          ly = (by + ey) / 2;
+        ly = (sy + ty) / 2;
+      } else if (sameRow) {
+        // Horizontal side-branch arrow: right -> left (or left -> right)
+        if (to.x > from.x) {
+          const sx = from.x + NODE_W;
+          const sy = fCy;
+          const tx = to.x;
+          const ty = tCy;
+          d = `M ${sx} ${sy} L ${tx} ${ty}`;
+          lx = (sx + tx) / 2;
+          ly = sy - 14;
         } else {
-          const arcY = Math.max(from.y, to.y) + NODE_H + 34;
-          d = `M ${bx} ${by} C ${bx} ${arcY}, ${ex} ${arcY}, ${ex} ${ey + NODE_H}`;
-          lx = (bx + ex) / 2;
-          ly = arcY - 6;
+          const sx = from.x;
+          const sy = fCy;
+          const tx = to.x + NODE_W;
+          const ty = tCy;
+          d = `M ${sx} ${sy} L ${tx} ${ty}`;
+          lx = (sx + tx) / 2;
+          ly = sy - 14;
         }
+      } else if (goingDown) {
+        // Diagonal downward arrow to side branch (e.g. Deploying -> Rolled Back)
+        const sx = to.x > from.x ? from.x + NODE_W : from.x;
+        const sy = fCy;
+        const tx = to.x > from.x ? to.x : to.x + NODE_W;
+        const ty = tCy;
+        const midX = (sx + tx) / 2;
+        d = `M ${sx} ${sy} C ${midX} ${sy}, ${midX} ${ty}, ${tx} ${ty}`;
+        lx = midX;
+        ly = (sy + ty) / 2;
+      } else if (goingUp) {
+        // Upward return/loopback arrow: route via outer right or left channel
+        const routeRight = from.x >= to.x;
+        const laneOffset = 58 + (fIdx % 3) * 18;
+        if (routeRight) {
+          const sx = from.x + NODE_W;
+          const sy = fCy;
+          const tx = to.x + NODE_W;
+          const ty = tCy + 10;
+          const laneX = Math.max(sx, tx) + laneOffset;
+          d = `M ${sx} ${sy} C ${laneX} ${sy}, ${laneX} ${ty}, ${tx} ${ty}`;
+          lx = laneX - 4;
+          ly = (sy + ty) / 2;
+        } else {
+          const sx = from.x;
+          const sy = fCy;
+          const tx = to.x;
+          const ty = tCy + 10;
+          const laneX = Math.min(sx, tx) - laneOffset;
+          d = `M ${sx} ${sy} C ${laneX} ${sy}, ${laneX} ${ty}, ${tx} ${ty}`;
+          lx = laneX + 4;
+          ly = (sy + ty) / 2;
+        }
+      } else {
+        const sx = fCx;
+        const sy = from.y + NODE_H;
+        const tx = tCx;
+        const ty = to.y;
+        const cy = (sy + ty) / 2;
+        d = `M ${sx} ${sy} C ${sx} ${cy}, ${tx} ${cy}, ${tx} ${ty}`;
+        lx = (sx + tx) / 2;
+        ly = cy;
       }
-      edges.push({ key: `${tr.id}-${fk}-${fIdx}`, tr, d, lx, ly });
+
+      edges.push({ key: `${tr.id}-${fk}-${fIdx}`, tr, fromKey: fk, toKey: tr.toStatusKey, d, lx, ly });
     });
   }
 
   const selectedNode = workflow.statuses.find((s) => s.id === selectedNodeId) ?? null;
   const selectedEdge = workflow.transitions.find((t) => t.id === selectedEdgeId) ?? null;
+  const startPos = posMap.get(workflow.startStatusKey);
+
+  const hasSelection = Boolean(selectedNode || selectedEdge);
+  const isEdgeRelated = (edge: (typeof edges)[number]) => {
+    if (selectedEdge) return edge.tr.id === selectedEdge.id;
+    if (selectedNode) return edge.fromKey === selectedNode.statusKey || edge.toKey === selectedNode.statusKey;
+    return false;
+  };
+  const isNodeRelated = (s: WorkflowStatusItem) => {
+    if (selectedNode) {
+      if (s.id === selectedNode.id) return true;
+      return edges.some(
+        (e) =>
+          (e.fromKey === selectedNode.statusKey && e.toKey === s.statusKey) ||
+          (e.toKey === selectedNode.statusKey && e.fromKey === s.statusKey),
+      );
+    }
+    if (selectedEdge) {
+      return edges.some((e) => e.tr.id === selectedEdge.id && (e.fromKey === s.statusKey || e.toKey === s.statusKey));
+    }
+    return false;
+  };
 
   return (
     <div className="card">
@@ -333,30 +529,62 @@ export function WorkflowEditor({ workflow, onRefresh, onNotify }: Props) {
           <div className="muted">{workflow.description}</div>
         </div>
         <div className="row">
+          <label className="row muted" style={{ cursor: 'pointer', marginRight: 6 }}>
+            <input type="checkbox" checked={showLabels} onChange={(e) => setShowLabels(e.target.checked)} />
+            <span>Show transition labels</span>
+          </label>
+          <button type="button" className="btn btn-sm" onClick={handleAutoLayout}>Auto Layout</button>
           <button type="button" className="btn btn-sm" onClick={() => setShowAddStatus(true)}>+ Add Status</button>
           <button type="button" className="btn btn-primary btn-sm" onClick={() => setShowAddTransition(true)}>+ Add Transition</button>
         </div>
       </div>
 
       <div className="flowchart-wrap">
-        <div className="flowchart-canvas" style={{ width: maxX, height: maxY }} onClick={() => { setSelectedNodeId(null); setSelectedEdgeId(null); setEditEdge(null); }}>
-          <svg className="flowchart-svg" width={maxX} height={maxY}>
+        <div
+          className="flowchart-canvas"
+          style={{ width: maxRight, height: maxBottom }}
+          onClick={() => {
+            setSelectedNodeId(null);
+            setSelectedEdgeId(null);
+            setEditEdge(null);
+          }}
+        >
+          <svg className="flowchart-svg" width={maxRight} height={maxBottom}>
             <defs>
               <marker id={`arrow-${workflow.id}`} viewBox="0 0 10 10" refX="9" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse">
-                <path d="M 0 0 L 10 5 L 0 10 z" fill="#94a3b8" />
+                <path d="M 0 0 L 10 5 L 0 10 z" fill="#64748b" />
               </marker>
-              <marker id={`arrow-sel-${workflow.id}`} viewBox="0 0 10 10" refX="9" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse">
-                <path d="M 0 0 L 10 5 L 0 10 z" fill="#4f46e5" />
+              <marker id={`arrow-hl-${workflow.id}`} viewBox="0 0 10 10" refX="9" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse">
+                <path d="M 0 0 L 10 5 L 0 10 z" fill="#0052cc" />
               </marker>
             </defs>
+
+            {startPos && (
+              <line
+                x1={startPos.x + NODE_W / 2}
+                y1={startPos.y - 44}
+                x2={startPos.x + NODE_W / 2}
+                y2={startPos.y - 2}
+                className="flowchart-edge"
+                markerEnd={`url(#arrow-${workflow.id})`}
+              />
+            )}
+
             {edges.map((edge) => {
-              const isSel = selectedEdgeId === edge.tr.id;
+              const related = isEdgeRelated(edge);
+              const cls = [
+                'flowchart-edge',
+                selectedEdgeId === edge.tr.id ? 'selected' : '',
+                hasSelection ? (related ? 'highlighted' : 'dimmed') : '',
+              ]
+                .filter(Boolean)
+                .join(' ');
               return (
                 <path
                   key={edge.key}
                   d={edge.d}
-                  className={`flowchart-edge ${isSel ? 'selected' : ''}`}
-                  markerEnd={`url(#${isSel ? `arrow-sel-${workflow.id}` : `arrow-${workflow.id}`})`}
+                  className={cls}
+                  markerEnd={`url(#${related ? `arrow-hl-${workflow.id}` : `arrow-${workflow.id}`})`}
                   onClick={(e) => {
                     e.stopPropagation();
                     selectEdge(edge.tr);
@@ -366,37 +594,67 @@ export function WorkflowEditor({ workflow, onRefresh, onNotify }: Props) {
             })}
           </svg>
 
-          {edges.map((edge) => (
-            <button
-              key={`lbl-${edge.key}`}
-              type="button"
-              className={`flowchart-edge-label ${selectedEdgeId === edge.tr.id ? 'selected' : ''}`}
-              style={{ left: edge.lx, top: edge.ly }}
-              onClick={(e) => {
-                e.stopPropagation();
-                selectEdge(edge.tr);
-              }}
-            >
-              {edge.tr.name}
-            </button>
-          ))}
+          {startPos && (
+            <>
+              <div className="flow-start-label" style={{ left: startPos.x + NODE_W / 2, top: startPos.y - 60 }}>
+                START
+              </div>
+              <div className="flow-start-dot" style={{ left: startPos.x + NODE_W / 2, top: startPos.y - 44 }} />
+            </>
+          )}
 
-          {workflow.statuses.map((s, idx) => {
-            const p = getPos(s, idx);
-            const isSel = selectedNodeId === s.id;
+          {showLabels &&
+            edges.map((edge) => {
+              const related = isEdgeRelated(edge);
+              const cls = [
+                'flowchart-edge-label',
+                selectedEdgeId === edge.tr.id ? 'selected' : '',
+                hasSelection ? (related ? 'highlighted' : 'dimmed') : '',
+              ]
+                .filter(Boolean)
+                .join(' ');
+              return (
+                <button
+                  key={`lbl-${edge.key}`}
+                  type="button"
+                  className={cls}
+                  style={{ left: edge.lx, top: edge.ly }}
+                  onClick={(e) => {
+                    e.stopPropagation();
+                    selectEdge(edge.tr);
+                  }}
+                >
+                  {edge.tr.name}
+                </button>
+              );
+            })}
+
+          {workflow.statuses.map((s) => {
+            const p = posMap.get(s.statusKey);
+            if (!p) return null;
+            const related = isNodeRelated(s);
+            const cls = [
+              'flow-node',
+              `cat-${s.category}`,
+              selectedNodeId === s.id ? 'selected' : '',
+              hasSelection && !related ? 'dimmed' : '',
+            ]
+              .filter(Boolean)
+              .join(' ');
             return (
               <div
                 key={s.id}
-                className={`flow-node ${isSel ? 'selected' : ''}`}
-                style={{ left: p.x + PAD_X, top: p.y + PAD_Y }}
-                onPointerDown={(e) => handleNodePointerDown(e, s, idx)}
+                className={cls}
+                style={{ left: p.x, top: p.y }}
+                onPointerDown={(e) => handleNodePointerDown(e, s)}
                 onPointerMove={handleNodePointerMove}
                 onPointerUp={(e) => handleNodePointerUp(e, s)}
                 onClick={(e) => e.stopPropagation()}
               >
-                <div className="flow-node-title">{s.name}</div>
+                <span className="flow-port flow-port-top" />
+                <div className="flow-node-title">{s.name.toUpperCase()}</div>
                 <div className="flow-node-key mono">{s.statusKey}</div>
-                <span className={badgeClassForCategory(s.category)}>{s.category}</span>
+                <span className="flow-port flow-port-bottom" />
               </div>
             );
           })}

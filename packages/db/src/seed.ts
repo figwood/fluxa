@@ -294,7 +294,7 @@ export function createSeedData(now = Date.now()) {
   ];
 
   const workflowStatuses: SeedWorkflowStatus[] = [
-    { id: 'ws-draft', workflowId: 'wf-golden-path', statusKey: 'draft', name: 'Draft', category: 'draft', onEnterActionsJson: '[]', posX: 0, posY: 0 },
+    { id: 'ws-draft', workflowId: 'wf-golden-path', statusKey: 'draft', name: 'Draft', category: 'draft', onEnterActionsJson: '[]', posX: 220, posY: 0 },
     {
       id: 'ws-pending',
       workflowId: 'wf-golden-path',
@@ -302,14 +302,14 @@ export function createSeedData(now = Date.now()) {
       name: 'Pending Approval',
       category: 'approval',
       onEnterActionsJson: JSON.stringify([{ type: 'notify', channel: 'in-app', template: 'Release awaiting approval', recipients: ['lead@fluxa.dev'] }]),
-      posX: 180,
-      posY: 0,
+      posX: 220,
+      posY: 130,
     },
-    { id: 'ws-approved', workflowId: 'wf-golden-path', statusKey: 'approved', name: 'Approved', category: 'in_progress', onEnterActionsJson: '[]', posX: 360, posY: 0 },
-    { id: 'ws-deploying', workflowId: 'wf-golden-path', statusKey: 'deploying', name: 'Deploying', category: 'deploying', onEnterActionsJson: JSON.stringify([{ type: 'deploy' }]), posX: 540, posY: 0 },
-    { id: 'ws-released', workflowId: 'wf-golden-path', statusKey: 'released', name: 'Released', category: 'done', onEnterActionsJson: '[]', posX: 720, posY: 0 },
-    { id: 'ws-rolled-back', workflowId: 'wf-golden-path', statusKey: 'rolled_back', name: 'Rolled Back', category: 'failed', onEnterActionsJson: JSON.stringify([{ type: 'rollback' }]), posX: 540, posY: 140 },
-    { id: 'ws-rejected', workflowId: 'wf-golden-path', statusKey: 'rejected', name: 'Rejected', category: 'failed', onEnterActionsJson: '[]', posX: 180, posY: 140 },
+    { id: 'ws-rejected', workflowId: 'wf-golden-path', statusKey: 'rejected', name: 'Rejected', category: 'failed', onEnterActionsJson: '[]', posX: 480, posY: 130 },
+    { id: 'ws-approved', workflowId: 'wf-golden-path', statusKey: 'approved', name: 'Approved', category: 'in_progress', onEnterActionsJson: '[]', posX: 220, posY: 260 },
+    { id: 'ws-deploying', workflowId: 'wf-golden-path', statusKey: 'deploying', name: 'Deploying', category: 'deploying', onEnterActionsJson: JSON.stringify([{ type: 'deploy' }]), posX: 220, posY: 390 },
+    { id: 'ws-released', workflowId: 'wf-golden-path', statusKey: 'released', name: 'Released', category: 'done', onEnterActionsJson: '[]', posX: 220, posY: 520 },
+    { id: 'ws-rolled-back', workflowId: 'wf-golden-path', statusKey: 'rolled_back', name: 'Rolled Back', category: 'failed', onEnterActionsJson: JSON.stringify([{ type: 'rollback' }]), posX: 480, posY: 455 },
   ];
 
   const workflowTransitions: SeedWorkflowTransition[] = [

@@ -497,18 +497,17 @@ th {
 .flowchart-wrap {
   position: relative;
   width: 100%;
-  overflow-x: auto;
+  overflow: auto;
   border: 1px solid var(--border);
   border-radius: 10px;
-  background: radial-gradient(#cbd5e1 1px, transparent 1px);
-  background-size: 18px 18px;
-  background-color: #f8fafc;
+  background: radial-gradient(#d5dce6 1px, transparent 1px);
+  background-size: 20px 20px;
+  background-color: #fafbfc;
 }
 
 .flowchart-canvas {
   position: relative;
-  min-width: 920px;
-  height: 360px;
+  margin: 0 auto;
 }
 
 .flowchart-svg {
@@ -521,74 +520,182 @@ th {
 
 .flowchart-edge {
   fill: none;
-  stroke: #94a3b8;
-  stroke-width: 2;
+  stroke: #64748b;
+  stroke-width: 1.75;
   pointer-events: stroke;
   cursor: pointer;
+  transition: stroke 0.12s ease, opacity 0.12s ease, stroke-width 0.12s ease;
 }
 
+.flowchart-edge.dimmed {
+  opacity: 0.2;
+}
+
+.flowchart-edge.highlighted,
 .flowchart-edge.selected,
 .flowchart-edge:hover {
-  stroke: var(--primary);
+  stroke: #0052cc;
   stroke-width: 2.5;
+  opacity: 1;
 }
 
 .flowchart-edge-label {
   position: absolute;
   transform: translate(-50%, -50%);
-  background: var(--surface);
-  border: 1px solid var(--border);
-  border-radius: 999px;
+  background: #ffffff;
+  border: 1px solid #cbd5e1;
+  border-radius: 4px;
   padding: 2px 7px;
   font-size: 11px;
   font-weight: 600;
-  color: var(--text-muted);
+  color: #334155;
   cursor: pointer;
   white-space: nowrap;
   box-shadow: 0 1px 2px rgba(15, 23, 42, 0.06);
   z-index: 2;
+  transition: all 0.12s ease;
 }
 
+.flowchart-edge-label.dimmed {
+  opacity: 0.22;
+}
+
+.flowchart-edge-label.highlighted,
 .flowchart-edge-label.selected,
 .flowchart-edge-label:hover {
-  border-color: var(--primary);
-  color: var(--primary);
-  background: var(--primary-soft);
+  border-color: #0052cc;
+  color: #0052cc;
+  background: #eff6ff;
+  opacity: 1;
+  z-index: 4;
+}
+
+.flow-start-dot {
+  position: absolute;
+  width: 22px;
+  height: 22px;
+  border-radius: 50%;
+  background: #475569;
+  border: 3px solid #e2e8f0;
+  box-shadow: 0 1px 3px rgba(15, 23, 42, 0.2);
+  transform: translate(-50%, -50%);
+  z-index: 3;
+}
+
+.flow-start-label {
+  position: absolute;
+  transform: translate(-50%, -100%);
+  font-size: 10px;
+  font-weight: 700;
+  letter-spacing: 0.06em;
+  color: #64748b;
+  z-index: 3;
 }
 
 .flow-node {
   position: absolute;
-  width: 146px;
-  background: var(--surface);
-  border: 2px solid var(--border);
-  border-radius: 10px;
-  padding: 10px 12px;
-  box-shadow: 0 2px 6px rgba(15, 23, 42, 0.06);
+  width: 176px;
+  height: 64px;
+  background: #ffffff;
+  border: 1.5px solid #cbd5e1;
+  border-top: 4px solid #64748b;
+  border-radius: 6px;
+  padding: 8px 12px;
+  box-shadow: 0 1px 4px rgba(15, 23, 42, 0.08);
   cursor: grab;
   user-select: none;
   z-index: 3;
+  display: flex;
+  flex-direction: column;
+  justify-content: center;
+  align-items: center;
+  text-align: center;
+  transition: box-shadow 0.12s ease, border-color 0.12s ease, opacity 0.12s ease;
 }
 
 .flow-node:active {
   cursor: grabbing;
 }
 
+.flow-node.cat-draft {
+  background: #f1f5f9;
+  border-color: #cbd5e1;
+  border-top-color: #64748b;
+}
+
+.flow-node.cat-approval {
+  background: #fffbeb;
+  border-color: #fde68a;
+  border-top-color: #d97706;
+}
+
+.flow-node.cat-in_progress {
+  background: #eff6ff;
+  border-color: #bfdbfe;
+  border-top-color: #0052cc;
+}
+
+.flow-node.cat-deploying {
+  background: #eef2ff;
+  border-color: #c7d2fe;
+  border-top-color: #4f46e5;
+}
+
+.flow-node.cat-done {
+  background: #ecfdf5;
+  border-color: #a7f3d0;
+  border-top-color: #059669;
+}
+
+.flow-node.cat-failed {
+  background: #fef2f2;
+  border-color: #fecaca;
+  border-top-color: #dc2626;
+}
+
+.flow-node.dimmed {
+  opacity: 0.35;
+}
+
 .flow-node.selected {
-  border-color: var(--primary);
-  box-shadow: 0 0 0 3px rgba(79, 70, 229, 0.16);
+  box-shadow: 0 0 0 3px rgba(0, 82, 204, 0.25), 0 4px 12px rgba(15, 23, 42, 0.12);
+  border-color: #0052cc;
+  opacity: 1;
 }
 
 .flow-node-title {
   font-size: 13px;
-  font-weight: 600;
-  color: var(--text);
-  margin-bottom: 2px;
+  font-weight: 700;
+  color: #0f172a;
+  letter-spacing: 0.01em;
+  line-height: 1.25;
 }
 
 .flow-node-key {
-  font-size: 11px;
-  color: var(--text-subtle);
-  margin-bottom: 6px;
+  font-size: 10px;
+  color: #64748b;
+  margin-top: 2px;
+}
+
+.flow-port {
+  position: absolute;
+  width: 7px;
+  height: 7px;
+  border-radius: 50%;
+  background: #94a3b8;
+  border: 1.5px solid #fff;
+}
+
+.flow-port-top {
+  top: -4px;
+  left: 50%;
+  transform: translateX(-50%);
+}
+
+.flow-port-bottom {
+  bottom: -4px;
+  left: 50%;
+  transform: translateX(-50%);
 }
 
 .inspector-box {

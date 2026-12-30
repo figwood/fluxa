@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useState } from 'react';
 import { apiRequest, getStoredToken, setStoredToken } from './api';
+import { WorkflowEditor, type WorkflowData } from './WorkflowEditor';
 
 type TabKey = 'overview' | 'catalog' | 'releases' | 'config' | 'workflows' | 'governance';
 
@@ -59,22 +60,7 @@ interface ResolvedEnvVar {
   source: 'system' | 'service';
 }
 
-interface WorkflowItem {
-  id: string;
-  name: string;
-  description: string;
-  startStatusKey: string;
-  statuses: Array<{ id: string; statusKey: string; name: string; category: string }>;
-  transitions: Array<{
-    id: string;
-    transitionKey: string;
-    name: string;
-    fromStatusKey: string;
-    toStatusKey: string;
-    requiredPermission: string;
-    guardRule: Record<string, unknown> | null;
-  }>;
-}
+type WorkflowItem = WorkflowData;
 
 interface ReleaseItem {
   id: string;
@@ -176,7 +162,10 @@ export function App() {
   const [newSvc, setNewSvc] = useState({ systemId: 'sys-payments', slug: '', name: '', repoProvider: 'simulated', repoRef: '' });
   const [tagsView, setTagsView] = useState<{ slug: string; tags: Array<{ name: string; commitSha: string }> } | null>(null);
 
-  const [newRel, setNewRel] = useState({ systemId: 'sys-payments', envKey: 'prod', serviceId: 'svc-checkout-api', targetVersion: 'v1.4.0', title: '' });
+  const [newRel, setNewRel] = useState({ systemId: 'sys-payments', envKey: 'prod', serviceId: 'svc-checkout-api', targetVersion: 'v1.4.0', title: '', description: '' });
+  const [showCreateRelease, setShowCreateRelease] = useState(false);
+  const [selectedReleaseId, setSelectedReleaseId] = useState<string | null>(null);
+  const [releaseStatusFilter, setReleaseStatusFilter] = useState<string>('all');
   const [artifactView, setArtifactView] = useState<{ title: string; body: string } | null>(null);
 
   const [cfgScope, setCfgScope] = useState<'system' | 'service'>('service');
@@ -318,13 +307,14 @@ export function App() {
           workflowId: workflows[0]?.id ?? 'wf-golden-path',
           envKey: newRel.envKey,
           title: newRel.title || `${newRel.targetVersion} release`,
-          description: '',
+          description: newRel.description,
           services: [{ serviceId: newRel.serviceId, targetVersion: newRel.targetVersion }],
         }),
       });
-      setNewRel({ ...newRel, title: '' });
+      setNewRel({ ...newRel, title: '', description: '' });
+      setShowCreateRelease(false);
       await refreshAll();
-      notify('Release created in draft status');
+      notify('Release created');
     } catch (err) {
       notify(err instanceof Error ? err.message : 'Failed to create release', true);
     }
@@ -350,7 +340,7 @@ export function App() {
         setArtifactView({ title: `Deployment Logs (${id.slice(0, 8)})`, body: res.logs || '(no logs)' });
       } else {
         const res = await apiRequest<{ snapshot: unknown }>(`/api/deployments/${id}/snapshot`);
-        setArtifactView({ title: `Immutable R2 Config Snapshot (${id.slice(0, 8)})`, body: JSON.stringify(res.snapshot, null, 2) });
+        setArtifactView({ title: `Config Snapshot (${id.slice(0, 8)})`, body: JSON.stringify(res.snapshot, null, 2) });
       }
     } catch (err) {
       notify(err instanceof Error ? err.message : 'Failed to load artifact', true);
@@ -377,7 +367,7 @@ export function App() {
       await refreshAll();
       const targetSvc = cfgScope === 'service' ? cfgScopeId : services.find((s) => s.systemId === cfgScopeId)?.id;
       if (targetSvc) await loadResolvedEnv(targetSvc, cfgEnvKey);
-      notify('Environment variable saved (AES-GCM encrypted)');
+      notify('Environment variable saved');
     } catch (err) {
       notify(err instanceof Error ? err.message : 'Failed to save env var', true);
     }
@@ -443,7 +433,7 @@ export function App() {
     { key: 'catalog', label: 'Service Catalog', count: services.length },
     { key: 'releases', label: 'Releases', count: releases.length },
     { key: 'config', label: 'Config & Secrets', count: envVars.length },
-    { key: 'workflows', label: 'Workflows & Rules', count: workflows.length },
+    { key: 'workflows', label: 'Workflows', count: workflows.length },
     { key: 'governance', label: 'Audit & RBAC', count: auditLogs.length },
   ];
 
@@ -451,11 +441,8 @@ export function App() {
     <div className="layout">
       <aside className="sidebar">
         <div className="brand">
-          <div className="brand-mark">F</div>
-          <div>
-            <div className="brand-name">Fluxa</div>
-            <div className="brand-sub">Cloudflare-Native IDP</div>
-          </div>
+          <img src="/fluxa-icon.jpg" alt="Fluxa" className="brand-icon" />
+          <div className="brand-name">Fluxa</div>
         </div>
 
         <nav className="nav">
@@ -471,12 +458,6 @@ export function App() {
             </button>
           ))}
         </nav>
-
-        <div className="sidebar-footer">
-          <div>Zero-eval JSON Rule DSL</div>
-          <div>AES-GCM Web Crypto Secrets</div>
-          <div>D1 / R2 &amp; Docker Dual Target</div>
-        </div>
       </aside>
 
       <div className="main">
@@ -732,121 +713,227 @@ export function App() {
             </>
           )}
 
-          {tab === 'releases' && (
-            <>
-              <div className="card">
-                <div className="card-header">
-                  <h2 className="card-title">Create Release Request</h2>
-                </div>
-                <form className="form-grid" onSubmit={handleCreateRelease}>
-                  <div className="field">
-                    <label>System</label>
-                    <select className="select" value={newRel.systemId} onChange={(e) => setNewRel({ ...newRel, systemId: e.target.value })}>
-                      {systems.map((s) => <option key={s.id} value={s.id}>{s.name}</option>)}
-                    </select>
-                  </div>
-                  <div className="field">
-                    <label>Service</label>
-                    <select className="select" value={newRel.serviceId} onChange={(e) => setNewRel({ ...newRel, serviceId: e.target.value })}>
-                      {services.map((s) => <option key={s.id} value={s.id}>{s.slug}</option>)}
-                    </select>
-                  </div>
-                  <div className="field">
-                    <label>Environment</label>
-                    <select className="select" value={newRel.envKey} onChange={(e) => setNewRel({ ...newRel, envKey: e.target.value })}>
-                      {environments.map((ev) => <option key={ev.key} value={ev.key}>{ev.key}</option>)}
-                    </select>
-                  </div>
-                  <div className="field">
-                    <label>Target Version</label>
-                    <input className="input mono" value={newRel.targetVersion} onChange={(e) => setNewRel({ ...newRel, targetVersion: e.target.value })} required />
-                  </div>
-                  <div className="field">
-                    <label>Title</label>
-                    <input className="input" placeholder="Release notes summary" value={newRel.title} onChange={(e) => setNewRel({ ...newRel, title: e.target.value })} />
-                  </div>
-                  <button type="submit" className="btn btn-primary">Create Release</button>
-                </form>
-              </div>
+          {tab === 'releases' && (() => {
+            const filteredReleases = releaseStatusFilter === 'all'
+              ? releases
+              : releases.filter((r) => r.statusKey === releaseStatusFilter);
+            const selectedRelease = releases.find((r) => r.id === selectedReleaseId) ?? null;
 
-              {releases.map((rel) => (
-                <div className="card" key={rel.id}>
-                  <div className="card-header">
-                    <div>
-                      <div className="row">
-                        <span className="mono" style={{ fontWeight: 700 }}>{rel.releaseKey}</span>
-                        <span className={statusBadgeClass(rel.statusKey)}>{rel.statusKey}</span>
-                        <span className="badge">{rel.envKey}</span>
-                        <span className="muted">{rel.systemName}</span>
-                      </div>
-                      <h3 style={{ margin: '6px 0 2px', fontSize: 16 }}>{rel.title}</h3>
-                      <div className="muted">Reporter: {rel.reporterEmail} · Workflow: {rel.workflowName}</div>
-                    </div>
-                  </div>
-
-                  <div className="row" style={{ marginBottom: 12 }}>
-                    {rel.items.map((item) => (
-                      <span key={item.id} className="badge badge-primary mono">
-                        {item.serviceSlug}: {item.previousVersion || 'none'} → {item.targetVersion}
-                      </span>
-                    ))}
-                  </div>
-
-                  <div className="row">
-                    {rel.availableTransitions.map((tr) => (
-                      <button
-                        key={tr.transitionKey}
-                        type="button"
-                        className={`btn btn-sm ${tr.transitionKey === 'rollback' ? 'btn-danger' : tr.allowed ? 'btn-primary' : ''}`}
-                        disabled={!tr.allowed}
-                        title={tr.reason ?? `Move to ${tr.toStatusKey}`}
-                        onClick={() => handleTransition(rel.id, tr.transitionKey)}
-                      >
-                        {tr.name}
-                      </button>
-                    ))}
-                  </div>
-                  {rel.availableTransitions.some((t) => !t.allowed) && (
-                    <div className="muted" style={{ marginTop: 8 }}>
-                      Guard rule notes: {rel.availableTransitions.filter((t) => !t.allowed).map((t) => `${t.name} (${t.reason})`).join(' · ')}
-                    </div>
-                  )}
-
-                  {rel.deployments.length > 0 && (
-                    <div style={{ marginTop: 14, paddingTop: 12, borderTop: '1px solid var(--border)' }}>
-                      <div className="muted" style={{ marginBottom: 6, fontWeight: 600 }}>Deployment Runs</div>
-                      <div className="row">
-                        {rel.deployments.map((d) => (
-                          <div key={d.id} className="row" style={{ background: 'var(--bg)', padding: '6px 10px', borderRadius: 8, border: '1px solid var(--border)' }}>
-                            <span className={statusBadgeClass(d.status)}>{d.status}</span>
-                            <span className="mono">{d.version}</span>
-                            <button type="button" className="btn btn-sm" onClick={() => handleViewDeploymentArtifact(d.id, 'logs')}>Logs</button>
-                            <button type="button" className="btn btn-sm" onClick={() => handleViewDeploymentArtifact(d.id, 'snapshot')}>Snapshot</button>
-                          </div>
-                        ))}
-                      </div>
-                    </div>
-                  )}
-                </div>
-              ))}
-
-              {artifactView && (
+            return (
+              <>
                 <div className="card">
                   <div className="card-header">
-                    <h2 className="card-title">{artifactView.title}</h2>
-                    <button type="button" className="btn btn-sm" onClick={() => setArtifactView(null)}>Close</button>
+                    <div className="row">
+                      <h2 className="card-title">Releases</h2>
+                      <select
+                        className="select"
+                        style={{ width: 'auto' }}
+                        value={releaseStatusFilter}
+                        onChange={(e) => setReleaseStatusFilter(e.target.value)}
+                      >
+                        <option value="all">All Statuses</option>
+                        <option value="draft">draft</option>
+                        <option value="pending_approval">pending_approval</option>
+                        <option value="approved">approved</option>
+                        <option value="deploying">deploying</option>
+                        <option value="released">released</option>
+                        <option value="rolled_back">rolled_back</option>
+                        <option value="rejected">rejected</option>
+                      </select>
+                    </div>
+                    <button type="button" className="btn btn-primary" onClick={() => setShowCreateRelease(true)}>
+                      + Create Release
+                    </button>
                   </div>
-                  <pre className="code-block">{artifactView.body}</pre>
+
+                  <div className="table-wrap">
+                    <table>
+                      <thead>
+                        <tr>
+                          <th>Key</th>
+                          <th>Title</th>
+                          <th>System</th>
+                          <th>Env</th>
+                          <th>Services</th>
+                          <th>Status</th>
+                          <th>Reporter</th>
+                          <th>Assignee</th>
+                        </tr>
+                      </thead>
+                      <tbody>
+                        {filteredReleases.length === 0 && (
+                          <tr>
+                            <td colSpan={8} className="muted" style={{ textAlign: 'center', padding: 24 }}>
+                              No releases found.
+                            </td>
+                          </tr>
+                        )}
+                        {filteredReleases.map((rel) => (
+                          <tr key={rel.id} className="ticket-row" onClick={() => setSelectedReleaseId(rel.id)}>
+                            <td className="mono" style={{ fontWeight: 700, color: 'var(--primary)' }}>{rel.releaseKey}</td>
+                            <td>
+                              <strong>{rel.title}</strong>
+                            </td>
+                            <td>{rel.systemName}</td>
+                            <td><span className="badge">{rel.envKey}</span></td>
+                            <td>
+                              <div className="row">
+                                {rel.items.map((item) => (
+                                  <span key={item.id} className="badge badge-primary mono">
+                                    {item.serviceSlug}@{item.targetVersion}
+                                  </span>
+                                ))}
+                              </div>
+                            </td>
+                            <td><span className={statusBadgeClass(rel.statusKey)}>{rel.statusKey}</span></td>
+                            <td className="muted">{rel.reporterEmail}</td>
+                            <td className="muted">{rel.assigneeEmail ?? '—'}</td>
+                          </tr>
+                        ))}
+                      </tbody>
+                    </table>
+                  </div>
                 </div>
-              )}
-            </>
-          )}
+
+                {showCreateRelease && (
+                  <div className="modal-backdrop" onClick={() => setShowCreateRelease(false)}>
+                    <form className="modal" onClick={(e) => e.stopPropagation()} onSubmit={handleCreateRelease}>
+                      <div className="modal-header">
+                        <h3 className="modal-title">Create Release</h3>
+                        <button type="button" className="btn btn-sm" onClick={() => setShowCreateRelease(false)}>Close</button>
+                      </div>
+                      <div className="form-grid">
+                        <div className="field">
+                          <label>System</label>
+                          <select className="select" value={newRel.systemId} onChange={(e) => setNewRel({ ...newRel, systemId: e.target.value })}>
+                            {systems.map((s) => <option key={s.id} value={s.id}>{s.name}</option>)}
+                          </select>
+                        </div>
+                        <div className="field">
+                          <label>Service</label>
+                          <select className="select" value={newRel.serviceId} onChange={(e) => setNewRel({ ...newRel, serviceId: e.target.value })}>
+                            {services.map((s) => <option key={s.id} value={s.id}>{s.slug}</option>)}
+                          </select>
+                        </div>
+                        <div className="field">
+                          <label>Environment</label>
+                          <select className="select" value={newRel.envKey} onChange={(e) => setNewRel({ ...newRel, envKey: e.target.value })}>
+                            {environments.map((ev) => <option key={ev.key} value={ev.key}>{ev.key}</option>)}
+                          </select>
+                        </div>
+                        <div className="field">
+                          <label>Target Version</label>
+                          <input className="input mono" value={newRel.targetVersion} onChange={(e) => setNewRel({ ...newRel, targetVersion: e.target.value })} required />
+                        </div>
+                      </div>
+                      <div className="field" style={{ marginTop: 10 }}>
+                        <label>Title</label>
+                        <input className="input" placeholder="Release summary" value={newRel.title} onChange={(e) => setNewRel({ ...newRel, title: e.target.value })} required />
+                      </div>
+                      <div className="field" style={{ marginTop: 10 }}>
+                        <label>Description</label>
+                        <textarea className="textarea" style={{ fontFamily: 'inherit' }} placeholder="Changes and rollout notes" value={newRel.description} onChange={(e) => setNewRel({ ...newRel, description: e.target.value })} />
+                      </div>
+                      <div className="modal-footer">
+                        <button type="button" className="btn" onClick={() => setShowCreateRelease(false)}>Cancel</button>
+                        <button type="submit" className="btn btn-primary">Create Release</button>
+                      </div>
+                    </form>
+                  </div>
+                )}
+
+                {selectedRelease && (
+                  <div className="modal-backdrop" onClick={() => setSelectedReleaseId(null)}>
+                    <div className="modal modal-lg" onClick={(e) => e.stopPropagation()}>
+                      <div className="modal-header">
+                        <div>
+                          <div className="row">
+                            <span className="mono" style={{ fontWeight: 700 }}>{selectedRelease.releaseKey}</span>
+                            <span className={statusBadgeClass(selectedRelease.statusKey)}>{selectedRelease.statusKey}</span>
+                            <span className="badge">{selectedRelease.envKey}</span>
+                            <span className="muted">{selectedRelease.systemName}</span>
+                          </div>
+                          <h3 className="modal-title" style={{ marginTop: 6 }}>{selectedRelease.title}</h3>
+                          {selectedRelease.description && (
+                            <p className="muted" style={{ margin: '6px 0 0' }}>{selectedRelease.description}</p>
+                          )}
+                        </div>
+                        <button type="button" className="btn btn-sm" onClick={() => setSelectedReleaseId(null)}>Close</button>
+                      </div>
+
+                      <div className="row" style={{ marginBottom: 12 }}>
+                        <span className="muted">Reporter: {selectedRelease.reporterEmail}</span>
+                        <span className="muted">· Assignee: {selectedRelease.assigneeEmail ?? '—'}</span>
+                        <span className="muted">· Workflow: {selectedRelease.workflowName}</span>
+                      </div>
+
+                      <div className="row" style={{ marginBottom: 14 }}>
+                        {selectedRelease.items.map((item) => (
+                          <span key={item.id} className="badge badge-primary mono">
+                            {item.serviceSlug}: {item.previousVersion || 'none'} → {item.targetVersion}
+                          </span>
+                        ))}
+                      </div>
+
+                      <div className="row">
+                        {selectedRelease.availableTransitions.map((tr) => (
+                          <button
+                            key={tr.transitionKey}
+                            type="button"
+                            className={`btn btn-sm ${tr.transitionKey === 'rollback' ? 'btn-danger' : tr.allowed ? 'btn-primary' : ''}`}
+                            disabled={!tr.allowed}
+                            title={tr.reason ?? `Move to ${tr.toStatusKey}`}
+                            onClick={() => handleTransition(selectedRelease.id, tr.transitionKey)}
+                          >
+                            {tr.name}
+                          </button>
+                        ))}
+                      </div>
+                      {selectedRelease.availableTransitions.some((t) => !t.allowed) && (
+                        <div className="muted" style={{ marginTop: 8 }}>
+                          Unavailable: {selectedRelease.availableTransitions.filter((t) => !t.allowed).map((t) => `${t.name} (${t.reason})`).join(' · ')}
+                        </div>
+                      )}
+
+                      {selectedRelease.deployments.length > 0 && (
+                        <div style={{ marginTop: 16, paddingTop: 12, borderTop: '1px solid var(--border)' }}>
+                          <div className="muted" style={{ marginBottom: 8, fontWeight: 600 }}>Deployment Runs</div>
+                          <div className="row">
+                            {selectedRelease.deployments.map((d) => (
+                              <div key={d.id} className="row" style={{ background: 'var(--bg)', padding: '6px 10px', borderRadius: 8, border: '1px solid var(--border)' }}>
+                                <span className={statusBadgeClass(d.status)}>{d.status}</span>
+                                <span className="mono">{d.version}</span>
+                                <button type="button" className="btn btn-sm" onClick={() => handleViewDeploymentArtifact(d.id, 'logs')}>Logs</button>
+                                <button type="button" className="btn btn-sm" onClick={() => handleViewDeploymentArtifact(d.id, 'snapshot')}>Snapshot</button>
+                              </div>
+                            ))}
+                          </div>
+                        </div>
+                      )}
+                    </div>
+                  </div>
+                )}
+
+                {artifactView && (
+                  <div className="modal-backdrop" onClick={() => setArtifactView(null)}>
+                    <div className="modal modal-lg" onClick={(e) => e.stopPropagation()}>
+                      <div className="modal-header">
+                        <h3 className="modal-title">{artifactView.title}</h3>
+                        <button type="button" className="btn btn-sm" onClick={() => setArtifactView(null)}>Close</button>
+                      </div>
+                      <pre className="code-block">{artifactView.body}</pre>
+                    </div>
+                  </div>
+                )}
+              </>
+            );
+          })()}
 
           {tab === 'config' && (
             <>
               <div className="card">
                 <div className="card-header">
-                  <h2 className="card-title">Add / Update Layered Env Var (AES-GCM Encrypted)</h2>
+                  <h2 className="card-title">Add / Update Environment Variable</h2>
                 </div>
                 <form className="form-grid" onSubmit={handleUpsertEnvVar}>
                   <div className="field">
@@ -971,53 +1058,17 @@ export function App() {
           {tab === 'workflows' && (
             <>
               {workflows.map((wf) => (
-                <div className="card" key={wf.id}>
-                  <div className="card-header">
-                    <div>
-                      <h2 className="card-title">{wf.name}</h2>
-                      <div className="muted">{wf.description}</div>
-                    </div>
-                  </div>
-                  <div className="pipeline">
-                    {wf.statuses.map((st, idx) => (
-                      <div key={st.id} className="row" style={{ flexWrap: 'nowrap' }}>
-                        <div className="pipeline-node">
-                          <div className="pipeline-node-title">{st.name}</div>
-                          <div className="pipeline-node-key mono">{st.statusKey}</div>
-                          <div style={{ marginTop: 4 }}><span className={statusBadgeClass(st.statusKey)}>{st.category}</span></div>
-                        </div>
-                        {idx < wf.statuses.length - 1 && <span className="pipeline-arrow">→</span>}
-                      </div>
-                    ))}
-                  </div>
-                  <div className="table-wrap" style={{ marginTop: 14 }}>
-                    <table>
-                      <thead>
-                        <tr>
-                          <th>Transition</th>
-                          <th>From → To</th>
-                          <th>Permission</th>
-                          <th>JSON Guard Rule</th>
-                        </tr>
-                      </thead>
-                      <tbody>
-                        {wf.transitions.map((t) => (
-                          <tr key={t.id}>
-                            <td><strong>{t.name}</strong><div className="mono muted">{t.transitionKey}</div></td>
-                            <td className="mono">{t.fromStatusKey} → {t.toStatusKey}</td>
-                            <td className="mono">{t.requiredPermission}</td>
-                            <td className="mono">{t.guardRule ? JSON.stringify(t.guardRule) : 'allow'}</td>
-                          </tr>
-                        ))}
-                      </tbody>
-                    </table>
-                  </div>
-                </div>
+                <WorkflowEditor
+                  key={wf.id}
+                  workflow={wf}
+                  onRefresh={refreshAll}
+                  onNotify={notify}
+                />
               ))}
 
               <div className="card">
                 <div className="card-header">
-                  <h2 className="card-title">JSON Rule DSL Playground</h2>
+                  <h2 className="card-title">Rule Tester</h2>
                   <button type="button" className="btn btn-primary btn-sm" onClick={handleEvalRule}>Evaluate as {currentUser?.email ?? 'guest'}</button>
                 </div>
                 <textarea className="textarea" value={ruleInput} onChange={(e) => setRuleInput(e.target.value)} />

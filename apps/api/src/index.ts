@@ -1083,6 +1083,116 @@ export function createApp(options?: CreateAppOptions) {
     return c.json(tr, 201);
   });
 
+  app.patch('/api/workflows/:id/statuses/:statusId', async (c) => {
+    const actor = requireActor(c);
+    if (!actor) return c.json({ error: 'Unauthorized' }, 401);
+    const store = c.get('store');
+    const wfId = c.req.param('id');
+    const statusId = c.req.param('statusId');
+    const status = store.state.workflowStatuses.find((s) => s.workflowId === wfId && s.id === statusId);
+    if (!status) return c.json({ error: 'Status not found' }, 404);
+    const body = (await c.req.json()) as {
+      name?: string;
+      category?: 'draft' | 'approval' | 'deploying' | 'done' | 'failed' | 'in_progress';
+      posX?: number;
+      posY?: number;
+      onEnterActions?: RuleAction[];
+    };
+    if (body.name !== undefined) status.name = String(body.name).trim() || status.name;
+    if (body.category !== undefined) status.category = body.category;
+    if (typeof body.posX === 'number' && Number.isFinite(body.posX)) status.posX = Math.round(body.posX);
+    if (typeof body.posY === 'number' && Number.isFinite(body.posY)) status.posY = Math.round(body.posY);
+    if (Array.isArray(body.onEnterActions)) status.onEnterActionsJson = JSON.stringify(body.onEnterActions);
+    store.recordAudit({
+      entityType: 'workflow',
+      entityId: wfId,
+      action: 'workflow:status_update',
+      actorEmail: actor.email,
+      beforeJson: null,
+      afterJson: JSON.stringify({ statusId, statusKey: status.statusKey, name: status.name, posX: status.posX, posY: status.posY }),
+    });
+    await store.persist();
+    return c.json(status);
+  });
+
+  app.delete('/api/workflows/:id/statuses/:statusId', async (c) => {
+    const actor = requireActor(c);
+    if (!actor) return c.json({ error: 'Unauthorized' }, 401);
+    const store = c.get('store');
+    const wfId = c.req.param('id');
+    const statusId = c.req.param('statusId');
+    const idx = store.state.workflowStatuses.findIndex((s) => s.workflowId === wfId && s.id === statusId);
+    if (idx === -1) return c.json({ error: 'Status not found' }, 404);
+    const [removed] = store.state.workflowStatuses.splice(idx, 1);
+    store.recordAudit({
+      entityType: 'workflow',
+      entityId: wfId,
+      action: 'workflow:status_delete',
+      actorEmail: actor.email,
+      beforeJson: JSON.stringify({ statusKey: removed!.statusKey, name: removed!.name }),
+      afterJson: null,
+    });
+    await store.persist();
+    return c.json({ ok: true });
+  });
+
+  app.patch('/api/workflows/:id/transitions/:transitionId', async (c) => {
+    const actor = requireActor(c);
+    if (!actor) return c.json({ error: 'Unauthorized' }, 401);
+    const store = c.get('store');
+    const wfId = c.req.param('id');
+    const transitionId = c.req.param('transitionId');
+    const tr = store.state.workflowTransitions.find((t) => t.workflowId === wfId && t.id === transitionId);
+    if (!tr) return c.json({ error: 'Transition not found' }, 404);
+    const body = (await c.req.json()) as {
+      name?: string;
+      fromStatusKey?: string;
+      toStatusKey?: string;
+      requiredPermission?: string;
+      guardRule?: RuleCondition | null;
+      actions?: RuleAction[];
+      displayOrder?: number;
+    };
+    if (body.name !== undefined) tr.name = String(body.name).trim() || tr.name;
+    if (body.fromStatusKey !== undefined) tr.fromStatusKey = body.fromStatusKey;
+    if (body.toStatusKey !== undefined) tr.toStatusKey = body.toStatusKey;
+    if (body.requiredPermission !== undefined) tr.requiredPermission = body.requiredPermission;
+    if (body.guardRule !== undefined) tr.guardRuleJson = body.guardRule ? JSON.stringify(body.guardRule) : null;
+    if (Array.isArray(body.actions)) tr.actionsJson = JSON.stringify(body.actions);
+    if (typeof body.displayOrder === 'number') tr.displayOrder = body.displayOrder;
+    store.recordAudit({
+      entityType: 'workflow',
+      entityId: wfId,
+      action: 'workflow:transition_update',
+      actorEmail: actor.email,
+      beforeJson: null,
+      afterJson: JSON.stringify({ transitionId, transitionKey: tr.transitionKey, name: tr.name, from: tr.fromStatusKey, to: tr.toStatusKey }),
+    });
+    await store.persist();
+    return c.json(tr);
+  });
+
+  app.delete('/api/workflows/:id/transitions/:transitionId', async (c) => {
+    const actor = requireActor(c);
+    if (!actor) return c.json({ error: 'Unauthorized' }, 401);
+    const store = c.get('store');
+    const wfId = c.req.param('id');
+    const transitionId = c.req.param('transitionId');
+    const idx = store.state.workflowTransitions.findIndex((t) => t.workflowId === wfId && t.id === transitionId);
+    if (idx === -1) return c.json({ error: 'Transition not found' }, 404);
+    const [removed] = store.state.workflowTransitions.splice(idx, 1);
+    store.recordAudit({
+      entityType: 'workflow',
+      entityId: wfId,
+      action: 'workflow:transition_delete',
+      actorEmail: actor.email,
+      beforeJson: JSON.stringify({ transitionKey: removed!.transitionKey, name: removed!.name }),
+      afterJson: null,
+    });
+    await store.persist();
+    return c.json({ ok: true });
+  });
+
   app.post('/api/rules/evaluate', async (c) => {
     const body = (await c.req.json()) as {
       condition: RuleCondition | null;

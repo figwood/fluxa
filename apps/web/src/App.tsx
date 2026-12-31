@@ -741,9 +741,6 @@ export function App() {
                 </option>
               ))}
             </select>
-            <button type="button" className="btn btn-sm" onClick={() => refreshAll()}>
-              Refresh
-            </button>
           </div>
         </header>
 

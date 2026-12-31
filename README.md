@@ -29,9 +29,6 @@ For a complete feature walkthrough with annotated screenshots—covering persona
 - **Conflict Detection**: Detects conflicts before release so issues can be caught and resolved prior to deployment.
 - **Jira-Style Ticket Operations & Traceability**: Permission-filtered **Operations** status dropdown, reporter-triggered `terminated` state from any stage, `retry_staging` support, per-deployment execution timestamps & durations, and a complete ticket **Activity Log**.
 - **Multi-Condition Filtering & CSV Export**: Combine multiple filter criteria (keyword, status, system, service, workflow, environment, reporter, assignee, and preset or custom time ranges) to accurately locate specific release records and export results to **CSV**.
-- **Scoped RBAC Governance & Secret Encryption**: Built-in and custom roles managed via modal CRUD with wildcard and resource-scoped permissions (`*`, `system:*`, `service:deploy`, `release:qa_approve`, etc.), plus Web Crypto AES-GCM encryption for secret environment variables.
-- **Guided First-Run Setup (`DEMO=0`)**: Launch with `DEMO=0` for a clean database and a step-by-step **Initial Setup Wizard** (admin account with password, team members, environments, notify groups, systems, and services) that runs once and persists a completion flag in the database.
-- **Service Tags & CI Token Reporting**: Persist service tags directly in Fluxa with manual CRUD in **Service Catalog → Services → Tags** and dedicated `X-Fluxa-CI-Token` API keys (managed in **Audit & RBAC → CI API Tokens**) for pushing new tags from GitLab CI, GitHub Actions, or Jenkins.
 - **Multi-Database Support**: Supports **SQLite**, **PostgreSQL**, and **MySQL** (as well as local JSON file persistence) through `DB_DRIVER` / `DATABASE_URL`, with dedicated Docker Compose configurations for each database.
 
 ---

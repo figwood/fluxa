@@ -96,9 +96,9 @@ export function createApp(options?: CreateAppOptions) {
 
   const isDemoMode = (env?: FluxaEnv) => {
     if (options?.demoMode !== undefined) return options.demoMode;
-    const raw = env?.DEMO ?? (typeof process !== 'undefined' ? process.env?.DEMO : undefined);
-    if (raw === undefined || raw === '') return true;
-    return raw !== '0' && raw.toLowerCase() !== 'false';
+    const raw = (env?.DEMO ?? (typeof process !== 'undefined' ? process.env?.DEMO : undefined) ?? '').trim().toLowerCase();
+    if (!raw) return true;
+    return raw !== '0' && raw !== 'false';
   };
 
   const getStore = async (env?: FluxaEnv) => {

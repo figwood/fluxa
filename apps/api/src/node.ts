@@ -53,7 +53,8 @@ function resolvePersistence(): {
   };
 }
 
-const demoMode = process.env.DEMO !== '0' && process.env.DEMO?.toLowerCase() !== 'false';
+const rawDemo = (process.env.DEMO ?? '').trim().toLowerCase();
+const demoMode = rawDemo !== '0' && rawDemo !== 'false';
 const { driver: storageDriver, persistence, meta } = resolvePersistence();
 
 const app = createApp({

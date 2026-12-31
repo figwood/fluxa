@@ -105,7 +105,8 @@ export function SetupWizard({ needsAdmin, onNotify, onComplete, onAdminCreated, 
   const [systems, setSystems] = useState<SystemOption[]>([]);
   const [services, setServices] = useState<ServiceOption[]>([]);
 
-  const [adminForm, setAdminForm] = useState({ displayName: '', email: '', password: '' });
+  const [adminForm, setAdminForm] = useState({ displayName: '', email: '', password: '', confirmPassword: '' });
+  const [showAdminPassword, setShowAdminPassword] = useState(false);
   const [memberForm, setMemberForm] = useState({ displayName: '', email: '', password: '', roleId: 'role-developer' });
   const [envForm, setEnvForm] = useState({ key: '', name: '', runtimeType: 'k8s' as 'k8s' | 'vm', requiresApproval: false });
   const [ngForm, setNgForm] = useState<{ name: string; type: NotifyChannelType; target: string; description: string }>({
@@ -166,6 +167,10 @@ export function SetupWizard({ needsAdmin, onNotify, onComplete, onAdminCreated, 
 
   async function handleCreateAdmin(e: React.FormEvent) {
     e.preventDefault();
+    if (adminForm.password !== adminForm.confirmPassword) {
+      onNotify('Passwords do not match', true);
+      return;
+    }
     setBusy(true);
     try {
       const res = await apiRequest<{
@@ -173,7 +178,11 @@ export function SetupWizard({ needsAdmin, onNotify, onComplete, onAdminCreated, 
         user: { id: string; email: string; displayName: string; access: { isSysAdmin: boolean; permissions: string[]; globalRoles: string[]; systemRoles: string[] } };
       }>('/api/setup/admin', {
         method: 'POST',
-        body: JSON.stringify(adminForm),
+        body: JSON.stringify({
+          displayName: adminForm.displayName,
+          email: adminForm.email,
+          password: adminForm.password,
+        }),
       });
       setStoredToken(res.token);
       onAdminCreated(res.user);
@@ -404,17 +413,39 @@ export function SetupWizard({ needsAdmin, onNotify, onComplete, onAdminCreated, 
                       required
                     />
                   </div>
-                  <div className="field" style={{ gridColumn: '1 / -1' }}>
-                    <label>Password (min 6 characters)</label>
+                  <div className="field">
+                    <label>Admin Login Password (min 6 characters)</label>
                     <input
                       className="input"
-                      type="password"
+                      type={showAdminPassword ? 'text' : 'password'}
                       minLength={6}
                       placeholder="Enter a strong password"
                       value={adminForm.password}
                       onChange={(e) => setAdminForm({ ...adminForm, password: e.target.value })}
                       required
                     />
+                  </div>
+                  <div className="field">
+                    <label>Confirm Password</label>
+                    <input
+                      className="input"
+                      type={showAdminPassword ? 'text' : 'password'}
+                      minLength={6}
+                      placeholder="Re-enter password"
+                      value={adminForm.confirmPassword}
+                      onChange={(e) => setAdminForm({ ...adminForm, confirmPassword: e.target.value })}
+                      required
+                    />
+                  </div>
+                  <div className="field" style={{ gridColumn: '1 / -1' }}>
+                    <label className="row" style={{ cursor: 'pointer', fontSize: 13 }}>
+                      <input
+                        type="checkbox"
+                        checked={showAdminPassword}
+                        onChange={(e) => setShowAdminPassword(e.target.checked)}
+                      />
+                      <span>Show password</span>
+                    </label>
                   </div>
                 </div>
                 <div className="row" style={{ justifyContent: 'flex-end', marginTop: 16 }}>

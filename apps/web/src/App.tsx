@@ -215,7 +215,7 @@ export function App() {
   const [tagsView, setTagsView] = useState<{ slug: string; tags: Array<{ name: string; commitSha: string }> } | null>(null);
 
   const [newRel, setNewRel] = useState({ systemId: 'sys-payments', title: '', description: '', ccTo: '' });
-  const [selectedActionKey, setSelectedActionKey] = useState('');
+  const [statusMenuOpen, setStatusMenuOpen] = useState(false);
   const [releaseDetailTab, setReleaseDetailTab] = useState<'details' | 'history'>('details');
   const [editingCcTo, setEditingCcTo] = useState(false);
   const [ccToDraft, setCcToDraft] = useState('');
@@ -499,7 +499,7 @@ export function App() {
         method: 'POST',
         body: JSON.stringify({ transitionKey }),
       });
-      setSelectedActionKey('');
+      setStatusMenuOpen(false);
       await refreshAll();
       notify(`Executed transition: ${transitionKey}`);
     } catch (err) {
@@ -1182,12 +1182,17 @@ export function App() {
             }
 
             if (releaseView === 'detail' && selectedRelease) {
-              const selectableTransitions = selectedRelease.availableTransitions;
-              const activeTransitionKey =
-                selectableTransitions.some((t) => t.transitionKey === selectedActionKey)
-                  ? selectedActionKey
-                  : (selectableTransitions.find((t) => t.allowed)?.transitionKey ?? selectableTransitions[0]?.transitionKey ?? '');
-              const activeTransition = selectableTransitions.find((t) => t.transitionKey === activeTransitionKey) ?? null;
+              const permittedTransitions = selectedRelease.availableTransitions.filter((t) => t.allowed);
+              const wfForRelease = workflows.find((w) => w.id === selectedRelease.workflowId);
+              const currentStatusMeta = wfForRelease?.statuses.find((s) => s.statusKey === selectedRelease.statusKey);
+              const statusCategory = currentStatusMeta?.category ?? (
+                selectedRelease.statusKey === 'draft' ? 'draft' :
+                selectedRelease.statusKey === 'released' ? 'done' :
+                selectedRelease.statusKey === 'rejected' || selectedRelease.statusKey === 'rolled_back' || selectedRelease.statusKey === 'conflict' ? 'failed' :
+                selectedRelease.statusKey === 'qa_review' || selectedRelease.statusKey === 'pending_approval' ? 'approval' :
+                'in_progress'
+              );
+              const statusTriggerClass = statusCategory === 'deploying' ? 'status-in_progress' : `status-${statusCategory}`;
               const hasConflict = selectedRelease.statusKey === 'conflict' || (selectedRelease.conflictCheck && !selectedRelease.conflictCheck.passed);
 
               return (
@@ -1349,39 +1354,55 @@ export function App() {
                     <div style={{ display: 'flex', flexDirection: 'column', gap: 16 }}>
                       <div className="card">
                         <h3 className="card-title" style={{ marginBottom: 10 }}>Workflow Actions</h3>
-                        <div style={{ display: 'flex', flexDirection: 'column', gap: 8 }}>
-                          <select
-                            className="select"
-                            value={activeTransitionKey}
-                            onChange={(e) => setSelectedActionKey(e.target.value)}
-                            aria-label="Workflow Actions"
-                          >
-                            {selectableTransitions.length === 0 && (
-                              <option value="">No available actions</option>
-                            )}
-                            {selectableTransitions.map((tr) => (
-                              <option key={tr.transitionKey} value={tr.transitionKey} disabled={!tr.allowed}>
-                                {tr.name} → {tr.toStatusKey}{!tr.allowed && tr.reason ? ` (${tr.reason})` : ''}
-                              </option>
-                            ))}
-                          </select>
+                        <div
+                          className="jira-status-dd"
+                          onKeyDown={(e) => {
+                            if (e.key === 'Escape') setStatusMenuOpen(false);
+                          }}
+                        >
                           <button
                             type="button"
-                            className={`btn ${activeTransition && (activeTransition.transitionKey === 'rollback' || activeTransition.transitionKey.includes('reject')) ? 'btn-danger' : 'btn-primary'}`}
-                            disabled={!activeTransition || !activeTransition.allowed}
-                            title={activeTransition?.reason ?? undefined}
-                            onClick={() => activeTransition && handleTransition(selectedRelease.id, activeTransition.transitionKey)}
+                            className={`jira-status-trigger ${statusTriggerClass}`}
+                            aria-haspopup="menu"
+                            aria-expanded={statusMenuOpen}
+                            onClick={() => setStatusMenuOpen((v) => !v)}
                           >
-                            Execute Action
+                            <span>{currentStatusMeta?.name ?? selectedRelease.statusKey}</span>
+                            <span style={{ fontSize: 11, opacity: 0.9 }}>▾</span>
                           </button>
+
+                          {statusMenuOpen && (
+                            <>
+                              <div
+                                className="jira-status-backdrop"
+                                onClick={() => setStatusMenuOpen(false)}
+                              />
+                              <div className="jira-status-menu" role="menu">
+                                {permittedTransitions.length === 0 ? (
+                                  <div className="jira-status-empty">
+                                    No actions available for your role
+                                  </div>
+                                ) : (
+                                  permittedTransitions.map((tr) => {
+                                    const isDanger = tr.transitionKey === 'rollback' || tr.transitionKey.includes('reject') || tr.toStatusKey === 'conflict';
+                                    return (
+                                      <button
+                                        key={tr.transitionKey}
+                                        type="button"
+                                        role="menuitem"
+                                        className={`jira-status-item ${isDanger ? 'danger' : ''}`}
+                                        onClick={() => handleTransition(selectedRelease.id, tr.transitionKey)}
+                                      >
+                                        <span className="jira-status-item-label">{tr.name}</span>
+                                        <span className="jira-status-item-target">{tr.toStatusKey}</span>
+                                      </button>
+                                    );
+                                  })
+                                )}
+                              </div>
+                            </>
+                          )}
                         </div>
-                        {selectableTransitions.some((t) => !t.allowed) && (
-                          <div className="muted" style={{ marginTop: 10, fontSize: 12 }}>
-                            {selectableTransitions.filter((t) => !t.allowed).map((t) => (
-                              <div key={t.transitionKey}>• {t.name}: {t.reason}</div>
-                            ))}
-                          </div>
-                        )}
                       </div>
 
                       <div className="card">

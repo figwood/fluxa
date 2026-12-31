@@ -924,3 +924,133 @@ th {
     grid-template-columns: 1fr;
   }
 }
+
+.jira-status-dd {
+  position: relative;
+  display: inline-block;
+  width: 100%;
+}
+
+.jira-status-trigger {
+  width: 100%;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 8px 12px;
+  border-radius: 6px;
+  border: 1px solid transparent;
+  font-size: 13px;
+  font-weight: 700;
+  text-transform: uppercase;
+  letter-spacing: 0.03em;
+  cursor: pointer;
+  transition: filter 0.12s ease, box-shadow 0.12s ease;
+}
+
+.jira-status-trigger:hover:not(:disabled) {
+  filter: brightness(0.96);
+}
+
+.jira-status-trigger:focus-visible {
+  outline: 2px solid var(--primary);
+  outline-offset: 2px;
+}
+
+.jira-status-trigger:disabled {
+  cursor: default;
+  opacity: 0.85;
+}
+
+.jira-status-trigger.status-draft {
+  background: #e2e8f0;
+  color: #334155;
+}
+
+.jira-status-trigger.status-in_progress {
+  background: #0052cc;
+  color: #ffffff;
+}
+
+.jira-status-trigger.status-approval {
+  background: #ffab00;
+  color: #172b4d;
+}
+
+.jira-status-trigger.status-done {
+  background: #00875a;
+  color: #ffffff;
+}
+
+.jira-status-trigger.status-failed {
+  background: #de350b;
+  color: #ffffff;
+}
+
+.jira-status-backdrop {
+  position: fixed;
+  inset: 0;
+  z-index: 40;
+}
+
+.jira-status-menu {
+  position: absolute;
+  top: calc(100% + 6px);
+  left: 0;
+  right: 0;
+  z-index: 50;
+  background: var(--surface);
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  box-shadow: 0 8px 24px rgba(15, 23, 42, 0.14);
+  padding: 6px;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+
+.jira-status-item {
+  width: 100%;
+  background: transparent;
+  border: 0;
+  border-radius: 6px;
+  padding: 8px 10px;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  cursor: pointer;
+  text-align: left;
+  color: var(--text);
+  font-size: 13px;
+  transition: background 0.1s ease;
+}
+
+.jira-status-item:hover {
+  background: var(--surface-muted);
+}
+
+.jira-status-item-label {
+  font-weight: 600;
+}
+
+.jira-status-item-target {
+  font-size: 11px;
+  font-weight: 600;
+  text-transform: uppercase;
+  padding: 2px 6px;
+  border-radius: 4px;
+  background: var(--surface-muted);
+  color: var(--text-muted);
+}
+
+.jira-status-item.danger:hover {
+  background: var(--danger-soft);
+  color: var(--danger);
+}
+
+.jira-status-empty {
+  padding: 8px 10px;
+  font-size: 12px;
+  color: var(--text-subtle);
+}

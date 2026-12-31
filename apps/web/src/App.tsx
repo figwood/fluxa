@@ -4,7 +4,6 @@ import { parseRoute, pushRoute, type AppRoute } from './router';
 import { WorkflowEditor, type WorkflowData } from './WorkflowEditor';
 import { ServiceVersionCascader } from './Cascader';
 import { SetupWizard } from './SetupWizard';
-import { EnvConfigFields, formatEnvTargetSummary } from './EnvConfigFields';
 
 type TabKey = 'statistics' | 'catalog' | 'releases' | 'workflows' | 'governance';
 
@@ -323,8 +322,6 @@ export function App() {
   const [editingServiceId, setEditingServiceId] = useState<string | null>(null);
   const [editingEnvId, setEditingEnvId] = useState<string | null>(null);
   const [editingNotifyGroupId, setEditingNotifyGroupId] = useState<string | null>(null);
-  const [envTestResult, setEnvTestResult] = useState<{ ok: boolean; message: string } | null>(null);
-  const [testingEnv, setTestingEnv] = useState(false);
   const [ngTestResult, setNgTestResult] = useState<{ ok: boolean; message: string } | null>(null);
   const [testingNg, setTestingNg] = useState(false);
   const [newSys, setNewSys] = useState({ code: '', name: '', description: '', ownerEmail: 'lead@fluxa.dev', envKeys: ['staging', 'prod'] as string[], notifyGroupId: '' });
@@ -716,27 +713,6 @@ export function App() {
       notify(`Notify group "${group.name}" deleted`);
     } catch (err) {
       notify(err instanceof Error ? err.message : 'Error deleting notify group', true);
-    }
-  }
-
-  async function handleTestEnvironment(runtimeType: 'k8s' | 'vm', runtimeConfigJson: string, inModal = false) {
-    if (inModal) {
-      setTestingEnv(true);
-      setEnvTestResult(null);
-    }
-    try {
-      const res = await apiRequest<{ ok: boolean; message: string }>('/api/environments/test', {
-        method: 'POST',
-        body: JSON.stringify({ runtimeType, runtimeConfigJson }),
-      });
-      if (inModal) setEnvTestResult({ ok: res.ok, message: res.message });
-      notify(res.message, !res.ok);
-    } catch (err) {
-      const msg = err instanceof Error ? err.message : 'Environment connection test failed';
-      if (inModal) setEnvTestResult({ ok: false, message: msg });
-      notify(msg, true);
-    } finally {
-      if (inModal) setTestingEnv(false);
     }
   }
 
@@ -1670,7 +1646,6 @@ export function App() {
                         className="btn btn-primary"
                         onClick={() => {
                           setEditingEnvId(null);
-                          setEnvTestResult(null);
                           setNewEnv({ key: '', name: '', runtimeType: 'k8s', requiresApproval: false, runtimeConfigJson: '{}' });
                           setShowAddEnvModal(true);
                         }}
@@ -1685,9 +1660,7 @@ export function App() {
                             <th>Key</th>
                             <th>Name</th>
                             <th>Runtime</th>
-                            <th>Approval</th>
-                            <th>Target Config</th>
-                            <th style={{ width: 220 }}>Actions</th>
+                            <th style={{ width: 160 }}>Actions</th>
                           </tr>
                         </thead>
                         <tbody>
@@ -1700,24 +1673,12 @@ export function App() {
                                   {env.runtimeType === 'vm' ? 'VM' : 'K8s'}
                                 </span>
                               </td>
-                              <td>{env.requiresApproval ? 'Required' : 'No'}</td>
-                              <td className="mono muted">{formatEnvTargetSummary(env.runtimeType, env.runtimeConfigJson)}</td>
                               <td>
                                 <div className="row" style={{ gap: 6 }}>
                                   <button
                                     type="button"
                                     className="btn btn-sm"
-                                    onClick={() => handleTestEnvironment(env.runtimeType === 'vm' ? 'vm' : 'k8s', env.runtimeConfigJson ?? '{}', false)}
-                                  >
-                                    Test
-                                  </button>
-                                  <button
-                                    type="button"
-                                    className="btn btn-sm"
-                                    onClick={() => {
-                                      setEnvTestResult(null);
-                                      handleEditEnvironment(env);
-                                    }}
+                                    onClick={() => handleEditEnvironment(env)}
                                   >
                                     Edit
                                   </button>
@@ -1883,59 +1844,20 @@ export function App() {
                           <label>Name</label>
                           <input className="input" placeholder="Production VM" value={newEnv.name} onChange={(e) => setNewEnv({ ...newEnv, name: e.target.value })} required />
                         </div>
-                        <div className="field">
+                        <div className="field" style={{ gridColumn: '1 / -1' }}>
                           <label>Runtime</label>
                           <select className="select" style={{ width: '100%' }} value={newEnv.runtimeType} onChange={(e) => setNewEnv({ ...newEnv, runtimeType: e.target.value as 'k8s' | 'vm' })}>
                             <option value="k8s">Kubernetes (k8s)</option>
                             <option value="vm">Virtual Machine (vm)</option>
                           </select>
-                        </div>
-                        <div className="field" style={{ display: 'flex', flexDirection: 'column', justifyContent: 'flex-end', paddingBottom: 4 }}>
-                          <label className="row" style={{ cursor: 'pointer' }}>
-                            <input type="checkbox" checked={newEnv.requiresApproval} onChange={(e) => setNewEnv({ ...newEnv, requiresApproval: e.target.checked })} />
-                            <span>Requires Approval</span>
-                          </label>
-                          <div className="muted" style={{ fontSize: 11, marginTop: 2 }}>
-                            Marks deployments to this environment as requiring manual approval.
+                          <div className="muted" style={{ fontSize: 12, marginTop: 6 }}>
+                            Environment key and name are passed to your external CD platform (e.g. Jenkins or ArgoCD). Approval gates are defined in workflows.
                           </div>
                         </div>
-                        <EnvConfigFields
-                          runtimeType={newEnv.runtimeType}
-                          runtimeConfigJson={newEnv.runtimeConfigJson}
-                          onChange={(runtimeConfigJson) => {
-                            setEnvTestResult(null);
-                            setNewEnv({ ...newEnv, runtimeConfigJson });
-                          }}
-                        />
-                        {envTestResult && (
-                          <div
-                            style={{
-                              gridColumn: '1 / -1',
-                              padding: '8px 12px',
-                              borderRadius: 8,
-                              fontSize: 12,
-                              background: envTestResult.ok ? 'rgba(16, 185, 129, 0.12)' : 'rgba(239, 68, 68, 0.12)',
-                              color: envTestResult.ok ? '#065f46' : '#991b1b',
-                              border: `1px solid ${envTestResult.ok ? 'rgba(16, 185, 129, 0.3)' : 'rgba(239, 68, 68, 0.3)'}`,
-                            }}
-                          >
-                            {envTestResult.message}
-                          </div>
-                        )}
                       </div>
-                      <div className="modal-footer" style={{ display: 'flex', justifyContent: 'space-between', gap: 8, marginTop: 16 }}>
-                        <button
-                          type="button"
-                          className="btn"
-                          disabled={testingEnv}
-                          onClick={() => handleTestEnvironment(newEnv.runtimeType, newEnv.runtimeConfigJson, true)}
-                        >
-                          {testingEnv ? 'Testing...' : 'Test Connection'}
-                        </button>
-                        <div className="row" style={{ gap: 8 }}>
-                          <button type="button" className="btn" onClick={() => { setShowAddEnvModal(false); setEditingEnvId(null); setEnvTestResult(null); }}>Cancel</button>
-                          <button type="submit" className="btn btn-primary">{editingEnvId ? 'Save Changes' : 'Add Environment'}</button>
-                        </div>
+                      <div className="modal-footer" style={{ display: 'flex', justifyContent: 'flex-end', gap: 8, marginTop: 16 }}>
+                        <button type="button" className="btn" onClick={() => { setShowAddEnvModal(false); setEditingEnvId(null); }}>Cancel</button>
+                        <button type="submit" className="btn btn-primary">{editingEnvId ? 'Save Changes' : 'Add Environment'}</button>
                       </div>
                     </form>
                   </div>

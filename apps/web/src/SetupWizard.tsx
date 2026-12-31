@@ -1,6 +1,5 @@
 import { useCallback, useEffect, useState } from 'react';
 import { apiRequest, setStoredToken } from './api';
-import { EnvConfigFields, formatEnvTargetSummary } from './EnvConfigFields';
 
 type NotifyChannelType =
   | 'slack'
@@ -111,7 +110,6 @@ export function SetupWizard({ needsAdmin, onNotify, onComplete, onAdminCreated, 
   const [showAdminPassword, setShowAdminPassword] = useState(false);
   const [memberForm, setMemberForm] = useState({ displayName: '', email: '', password: '', roleId: 'role-developer' });
   const [envForm, setEnvForm] = useState({ key: '', name: '', runtimeType: 'k8s' as 'k8s' | 'vm', requiresApproval: false, runtimeConfigJson: '{}' });
-  const [envTestResult, setEnvTestResult] = useState<{ ok: boolean; message: string } | null>(null);
   const [ngTestResult, setNgTestResult] = useState<{ ok: boolean; message: string } | null>(null);
   const [ngForm, setNgForm] = useState<{ name: string; type: NotifyChannelType; target: string; description: string }>({
     name: '',
@@ -241,30 +239,10 @@ export function SetupWizard({ needsAdmin, onNotify, onComplete, onAdminCreated, 
         body: JSON.stringify({ ...payload, runtimeConfigJson: payload.runtimeConfigJson ?? '{}' }),
       });
       setEnvForm({ key: '', name: '', runtimeType: 'k8s', requiresApproval: false, runtimeConfigJson: '{}' });
-      setEnvTestResult(null);
       onNotify(`Environment "${payload.key}" created`);
       await loadWizardData();
     } catch (err) {
       onNotify(err instanceof Error ? err.message : 'Failed to create environment', true);
-    } finally {
-      setBusy(false);
-    }
-  }
-
-  async function handleTestEnvironment(runtimeType: 'k8s' | 'vm', runtimeConfigJson: string) {
-    setBusy(true);
-    setEnvTestResult(null);
-    try {
-      const res = await apiRequest<{ ok: boolean; message: string }>('/api/environments/test', {
-        method: 'POST',
-        body: JSON.stringify({ runtimeType, runtimeConfigJson }),
-      });
-      setEnvTestResult({ ok: res.ok, message: res.message });
-      onNotify(res.message, !res.ok);
-    } catch (err) {
-      const msg = err instanceof Error ? err.message : 'Environment test failed';
-      setEnvTestResult({ ok: false, message: msg });
-      onNotify(msg, true);
     } finally {
       setBusy(false);
     }
@@ -578,7 +556,9 @@ export function SetupWizard({ needsAdmin, onNotify, onComplete, onAdminCreated, 
             <div className="card-header">
               <div>
                 <h2 className="card-title">Create Environments</h2>
-                <div className="muted" style={{ fontSize: 13 }}>Define target runtime environments (Kubernetes or VM).</div>
+                <div className="muted" style={{ fontSize: 13 }}>
+                  Define target runtime environments. Their key and name are passed to your external CD platform (e.g. Jenkins or ArgoCD); approvals are managed in workflows.
+                </div>
               </div>
               <div className="row" style={{ gap: 6 }}>
                 {!environments.some((ev) => ev.key === 'staging') && (
@@ -587,14 +567,14 @@ export function SetupWizard({ needsAdmin, onNotify, onComplete, onAdminCreated, 
                   </button>
                 )}
                 {!environments.some((ev) => ev.key === 'prod') && (
-                  <button type="button" className="btn btn-sm" disabled={busy} onClick={() => handleAddEnvironment({ key: 'prod', name: 'Production', runtimeType: 'k8s', requiresApproval: true })}>
+                  <button type="button" className="btn btn-sm" disabled={busy} onClick={() => handleAddEnvironment({ key: 'prod', name: 'Production', runtimeType: 'k8s', requiresApproval: false })}>
                     + Quick Add prod
                   </button>
                 )}
               </div>
             </div>
             <form onSubmit={(e) => { e.preventDefault(); void handleAddEnvironment(envForm); }} style={{ marginBottom: 16 }}>
-              <div className="form-grid" style={{ display: 'grid', gridTemplateColumns: 'repeat(2, minmax(0, 1fr))', gap: 12 }}>
+              <div className="form-grid" style={{ display: 'grid', gridTemplateColumns: 'repeat(3, minmax(0, 1fr))', gap: 12 }}>
                 <div className="field">
                   <label>Key</label>
                   <input className="input mono" placeholder="staging" value={envForm.key} onChange={(e) => setEnvForm({ ...envForm, key: e.target.value })} required />
@@ -610,74 +590,22 @@ export function SetupWizard({ needsAdmin, onNotify, onComplete, onAdminCreated, 
                     <option value="vm">Virtual Machine (vm)</option>
                   </select>
                 </div>
-                <div className="field" style={{ display: 'flex', flexDirection: 'column', justifyContent: 'flex-end', paddingBottom: 4 }}>
-                  <label className="row" style={{ cursor: 'pointer' }}>
-                    <input type="checkbox" checked={envForm.requiresApproval} onChange={(e) => setEnvForm({ ...envForm, requiresApproval: e.target.checked })} />
-                    <span>Requires Approval</span>
-                  </label>
-                  <div className="muted" style={{ fontSize: 11, marginTop: 2 }}>
-                    Marks deployments to this environment as requiring manual approval.
-                  </div>
-                </div>
-                <EnvConfigFields
-                  runtimeType={envForm.runtimeType}
-                  runtimeConfigJson={envForm.runtimeConfigJson}
-                  onChange={(runtimeConfigJson) => {
-                    setEnvTestResult(null);
-                    setEnvForm({ ...envForm, runtimeConfigJson });
-                  }}
-                />
-                {envTestResult && (
-                  <div
-                    style={{
-                      gridColumn: '1 / -1',
-                      padding: '8px 12px',
-                      borderRadius: 8,
-                      fontSize: 12,
-                      background: envTestResult.ok ? 'rgba(16, 185, 129, 0.12)' : 'rgba(239, 68, 68, 0.12)',
-                      color: envTestResult.ok ? '#065f46' : '#991b1b',
-                      border: `1px solid ${envTestResult.ok ? 'rgba(16, 185, 129, 0.3)' : 'rgba(239, 68, 68, 0.3)'}`,
-                    }}
-                  >
-                    {envTestResult.message}
-                  </div>
-                )}
               </div>
-              <div className="row" style={{ justifyContent: 'space-between', marginTop: 12 }}>
-                <button
-                  type="button"
-                  className="btn btn-sm"
-                  disabled={busy}
-                  onClick={() => handleTestEnvironment(envForm.runtimeType, envForm.runtimeConfigJson)}
-                >
-                  Test Connection
-                </button>
+              <div className="row" style={{ justifyContent: 'flex-end', marginTop: 12 }}>
                 <button type="submit" className="btn btn-primary btn-sm" disabled={busy}>+ Add Environment</button>
               </div>
             </form>
             <div className="table-wrap" style={{ marginBottom: 16 }}>
               <table>
-                <thead><tr><th>Key</th><th>Name</th><th>Runtime</th><th>Target Config</th><th>Approval</th><th style={{ width: 80 }}>Action</th></tr></thead>
+                <thead><tr><th>Key</th><th>Name</th><th>Runtime</th></tr></thead>
                 <tbody>
                   {environments.length === 0 ? (
-                    <tr><td colSpan={6} className="muted" style={{ textAlign: 'center', padding: 16 }}>No environments added yet.</td></tr>
+                    <tr><td colSpan={3} className="muted" style={{ textAlign: 'center', padding: 16 }}>No environments added yet.</td></tr>
                   ) : environments.map((ev) => (
                     <tr key={ev.id}>
                       <td className="mono">{ev.key}</td>
                       <td>{ev.name}</td>
                       <td><span className={`badge ${ev.runtimeType === 'vm' ? 'badge-warning' : 'badge-primary'}`}>{ev.runtimeType === 'vm' ? 'VM' : 'K8s'}</span></td>
-                      <td className="mono muted">{formatEnvTargetSummary(ev.runtimeType, ev.runtimeConfigJson)}</td>
-                      <td>{ev.requiresApproval ? 'Required' : 'No'}</td>
-                      <td>
-                        <button
-                          type="button"
-                          className="btn btn-sm"
-                          disabled={busy}
-                          onClick={() => handleTestEnvironment(ev.runtimeType === 'vm' ? 'vm' : 'k8s', ev.runtimeConfigJson ?? '{}')}
-                        >
-                          Test
-                        </button>
-                      </td>
                     </tr>
                   ))}
                 </tbody>

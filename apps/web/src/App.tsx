@@ -79,7 +79,9 @@ interface ReleaseItem {
   description: string;
   statusKey: string;
   reporterEmail: string;
+  reporterName?: string;
   assigneeEmail: string | null;
+  assigneeName?: string | null;
   items: Array<{ id: string; serviceId: string; serviceSlug: string; targetVersion: string; previousVersion: string }>;
   deployments: Array<{ id: string; serviceId: string; envKey: string; version: string; status: string; snapshotR2Key: string | null; logR2Key: string | null }>;
   availableTransitions: Array<{
@@ -181,7 +183,16 @@ export function App() {
   const [newSvc, setNewSvc] = useState({ systemId: 'sys-payments', slug: '', name: '', repoProvider: 'github', repoRef: '' });
   const [tagsView, setTagsView] = useState<{ slug: string; tags: Array<{ name: string; commitSha: string }> } | null>(null);
 
-  const [newRel, setNewRel] = useState({ systemId: 'sys-payments', envKey: 'prod', serviceId: 'svc-checkout-api', targetVersion: 'v1.4.0', title: '', description: '' });
+  const [newRel, setNewRel] = useState({ systemId: 'sys-payments', title: '', description: '' });
+  const [serviceSlots, setServiceSlots] = useState<Array<{ serviceId: string; targetVersion: string }>>([
+    { serviceId: '', targetVersion: '' },
+    { serviceId: '', targetVersion: '' },
+    { serviceId: '', targetVersion: '' },
+    { serviceId: '', targetVersion: '' },
+    { serviceId: '', targetVersion: '' },
+    { serviceId: '', targetVersion: '' },
+  ]);
+  const [tagsByService, setTagsByService] = useState<Record<string, Array<{ name: string; commitSha: string }>>>({});
   const [releaseView, setReleaseView] = useState<'list' | 'create' | 'detail'>(
     initialRoute.page === 'release-new' ? 'create' : initialRoute.page === 'release-detail' ? 'detail' : 'list',
   );
@@ -398,21 +409,39 @@ export function App() {
     }
   }
 
+  async function ensureServiceTags(serviceId: string) {
+    if (!serviceId || tagsByService[serviceId]) return;
+    const svc = services.find((s) => s.id === serviceId);
+    if (!svc) return;
+    try {
+      const data = await apiRequest<{ tags: Array<{ name: string; commitSha: string }> }>(`/api/services/${svc.slug}/tags`);
+      setTagsByService((prev) => ({ ...prev, [serviceId]: data.tags }));
+    } catch {
+      setTagsByService((prev) => ({ ...prev, [serviceId]: [] }));
+    }
+  }
+
   async function handleCreateRelease(e: React.FormEvent) {
     e.preventDefault();
+    const selectedServices = serviceSlots.filter((slot) => slot.serviceId && slot.targetVersion);
+    if (selectedServices.length === 0) {
+      notify('Please select at least one service and version', true);
+      return;
+    }
     try {
       const created = await apiRequest<ReleaseItem>('/api/releases', {
         method: 'POST',
         body: JSON.stringify({
           systemId: newRel.systemId,
           workflowId: workflows[0]?.id ?? 'wf-golden-path',
-          envKey: newRel.envKey,
-          title: newRel.title || `${newRel.targetVersion} release`,
+          envKey: 'prod',
+          title: newRel.title.trim(),
           description: newRel.description,
-          services: [{ serviceId: newRel.serviceId, targetVersion: newRel.targetVersion }],
+          services: selectedServices,
         }),
       });
       setNewRel({ ...newRel, title: '', description: '' });
+      setServiceSlots(Array.from({ length: 6 }, () => ({ serviceId: '', targetVersion: '' })));
       await refreshAll();
       navigate({ page: 'release-detail', key: created.releaseKey });
       notify('Release created');
@@ -983,6 +1012,7 @@ export function App() {
             );
 
             if (releaseView === 'create') {
+              const systemServices = services.filter((s) => s.systemId === newRel.systemId);
               return (
                 <div className="card">
                   <div className="card-header">
@@ -993,39 +1023,99 @@ export function App() {
                       <h2 className="card-title">Create Release</h2>
                     </div>
                   </div>
-                  <form onSubmit={handleCreateRelease} style={{ maxWidth: 760 }}>
-                    <div className="form-grid">
-                      <div className="field">
-                        <label>System (Project)</label>
-                        <select className="select" value={newRel.systemId} onChange={(e) => setNewRel({ ...newRel, systemId: e.target.value })}>
-                          {systems.map((s) => <option key={s.id} value={s.id}>{s.name} ({s.code})</option>)}
-                        </select>
-                      </div>
-                      <div className="field">
-                        <label>Service</label>
-                        <select className="select" value={newRel.serviceId} onChange={(e) => setNewRel({ ...newRel, serviceId: e.target.value })}>
-                          {services.map((s) => <option key={s.id} value={s.id}>{s.slug}</option>)}
-                        </select>
-                      </div>
-                      <div className="field">
-                        <label>Target Environment</label>
-                        <select className="select" value={newRel.envKey} onChange={(e) => setNewRel({ ...newRel, envKey: e.target.value })}>
-                          {environments.map((ev) => <option key={ev.key} value={ev.key}>{ev.key} ({ev.runtimeType ?? 'k8s'})</option>)}
-                        </select>
-                      </div>
-                      <div className="field">
-                        <label>Target Version</label>
-                        <input className="input mono" value={newRel.targetVersion} onChange={(e) => setNewRel({ ...newRel, targetVersion: e.target.value })} required />
-                      </div>
-                    </div>
-                    <div className="field" style={{ marginTop: 14 }}>
+                  <form onSubmit={handleCreateRelease} style={{ maxWidth: 820 }}>
+                    <div className="field">
                       <label>Title</label>
-                      <input className="input" placeholder="Release summary" value={newRel.title} onChange={(e) => setNewRel({ ...newRel, title: e.target.value })} required />
+                      <input
+                        className="input"
+                        placeholder="请输入发布标题"
+                        value={newRel.title}
+                        onChange={(e) => setNewRel({ ...newRel, title: e.target.value })}
+                        required
+                      />
                     </div>
+
                     <div className="field" style={{ marginTop: 14 }}>
-                      <label>Description</label>
-                      <textarea className="textarea" style={{ fontFamily: 'inherit', minHeight: 120 }} placeholder="Changes, migration notes, and rollout plan" value={newRel.description} onChange={(e) => setNewRel({ ...newRel, description: e.target.value })} />
+                      <label>System</label>
+                      <select
+                        className="select"
+                        value={newRel.systemId}
+                        onChange={(e) => {
+                          const nextSystemId = e.target.value;
+                          setNewRel({ ...newRel, systemId: nextSystemId });
+                          setServiceSlots(Array.from({ length: 6 }, () => ({ serviceId: '', targetVersion: '' })));
+                        }}
+                      >
+                        {systems.map((s) => (
+                          <option key={s.id} value={s.id}>
+                            {s.name} ({s.code})
+                          </option>
+                        ))}
+                      </select>
                     </div>
+
+                    <div className="field" style={{ marginTop: 16 }}>
+                      <label>Services &amp; Versions（最多 6 个）</label>
+                      <div className="cascader-grid">
+                        {serviceSlots.map((slot, idx) => {
+                          const tags = slot.serviceId ? (tagsByService[slot.serviceId] ?? []) : [];
+                          return (
+                            <div className="cascader-row" key={idx}>
+                              <span className="cascader-index">#{idx + 1}</span>
+                              <select
+                                className="select"
+                                value={slot.serviceId}
+                                onChange={(e) => {
+                                  const svcId = e.target.value;
+                                  setServiceSlots((prev) =>
+                                    prev.map((item, i) => (i === idx ? { serviceId: svcId, targetVersion: '' } : item)),
+                                  );
+                                  if (svcId) ensureServiceTags(svcId);
+                                }}
+                              >
+                                <option value="">-- Select service --</option>
+                                {systemServices.map((svc) => (
+                                  <option key={svc.id} value={svc.id}>
+                                    {svc.name} ({svc.slug})
+                                  </option>
+                                ))}
+                              </select>
+                              <span className="cascader-sep">/</span>
+                              <select
+                                className="select mono"
+                                value={slot.targetVersion}
+                                disabled={!slot.serviceId}
+                                onChange={(e) => {
+                                  const ver = e.target.value;
+                                  setServiceSlots((prev) =>
+                                    prev.map((item, i) => (i === idx ? { ...item, targetVersion: ver } : item)),
+                                  );
+                                }}
+                              >
+                                <option value="">{slot.serviceId ? '-- Select version --' : 'Select service first'}</option>
+                                {tags.map((t) => (
+                                  <option key={t.name} value={t.name}>
+                                    {t.name} ({t.commitSha})
+                                  </option>
+                                ))}
+                              </select>
+                            </div>
+                          );
+                        })}
+                      </div>
+                    </div>
+
+                    <div className="field" style={{ marginTop: 16 }}>
+                      <label>变更详情</label>
+                      <textarea
+                        className="textarea"
+                        style={{ fontFamily: 'inherit', minHeight: 120 }}
+                        placeholder="请填写变更内容、影响范围、验证步骤及回滚方案"
+                        value={newRel.description}
+                        onChange={(e) => setNewRel({ ...newRel, description: e.target.value })}
+                      />
+                    </div>
+
                     <div className="row" style={{ marginTop: 18 }}>
                       <button type="submit" className="btn btn-primary" disabled={isQaOnly}>Create Release</button>
                       <button type="button" className="btn" onClick={() => navigate({ page: 'releases' })}>Cancel</button>
@@ -1165,11 +1255,11 @@ export function App() {
                         </div>
                         <div className="detail-meta-row">
                           <span className="muted">Reporter</span>
-                          <span className="mono">{selectedRelease.reporterEmail}</span>
+                          <span>{selectedRelease.reporterName ?? selectedRelease.reporterEmail}</span>
                         </div>
                         <div className="detail-meta-row">
                           <span className="muted">Assignee</span>
-                          <span className="mono">{selectedRelease.assigneeEmail ?? '—'}</span>
+                          <span>{selectedRelease.assigneeName ?? selectedRelease.assigneeEmail ?? '—'}</span>
                         </div>
                       </div>
                     </div>
@@ -1231,7 +1321,6 @@ export function App() {
                         <th>Key</th>
                         <th>Title</th>
                         <th>System</th>
-                        <th>Env</th>
                         <th>Services</th>
                         <th>Status</th>
                         <th>Reporter</th>
@@ -1241,7 +1330,7 @@ export function App() {
                     <tbody>
                       {filteredReleases.length === 0 && (
                         <tr>
-                          <td colSpan={8} className="muted" style={{ textAlign: 'center', padding: 24 }}>
+                          <td colSpan={7} className="muted" style={{ textAlign: 'center', padding: 24 }}>
                             No releases found.
                           </td>
                         </tr>
@@ -1257,7 +1346,6 @@ export function App() {
                             <strong>{rel.title}</strong>
                           </td>
                           <td>{rel.systemName}</td>
-                          <td><span className="badge">{rel.envKey}</span></td>
                           <td>
                             <div className="row">
                               {rel.items.map((item) => (
@@ -1268,8 +1356,8 @@ export function App() {
                             </div>
                           </td>
                           <td><span className={statusBadgeClass(rel.statusKey)}>{rel.statusKey}</span></td>
-                          <td className="muted">{rel.reporterEmail}</td>
-                          <td className="muted">{rel.assigneeEmail ?? '—'}</td>
+                          <td className="muted">{rel.reporterName ?? rel.reporterEmail}</td>
+                          <td className="muted">{rel.assigneeName ?? rel.assigneeEmail ?? '—'}</td>
                         </tr>
                       ))}
                     </tbody>

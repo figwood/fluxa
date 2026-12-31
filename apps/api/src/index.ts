@@ -1317,8 +1317,15 @@ export function createApp(options?: CreateAppOptions) {
         };
       });
 
+    const reporterUser = state.users.find((u) => u.email.toLowerCase() === release.reporterEmail.toLowerCase());
+    const assigneeUser = release.assigneeEmail
+      ? state.users.find((u) => u.email.toLowerCase() === release.assigneeEmail!.toLowerCase())
+      : null;
+
     return {
       ...release,
+      reporterName: reporterUser?.displayName ?? release.reporterEmail,
+      assigneeName: assigneeUser?.displayName ?? release.assigneeEmail ?? null,
       systemName: system?.name ?? release.systemId,
       systemCode: system?.code ?? '',
       workflowName: wf?.name ?? release.workflowId,

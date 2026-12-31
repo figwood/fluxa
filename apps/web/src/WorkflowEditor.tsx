@@ -8,6 +8,7 @@ export interface WorkflowStatusItem {
   category: string;
   posX: number;
   posY: number;
+  onEnterActions?: Array<Record<string, unknown>>;
 }
 
 export interface WorkflowTransitionItem {
@@ -18,6 +19,7 @@ export interface WorkflowTransitionItem {
   toStatusKey: string;
   requiredPermission: string;
   guardRule: Record<string, unknown> | null;
+  actions?: Array<Record<string, unknown>>;
 }
 
 export interface ConflictRulesConfig {
@@ -142,7 +144,7 @@ export function WorkflowEditor({ workflow, onRefresh, onNotify }: Props) {
   const dragRef = useRef<{ id: string; startX: number; startY: number; origX: number; origY: number; moved: boolean } | null>(null);
 
   const [showAddStatus, setShowAddStatus] = useState(false);
-  const [newStatus, setNewStatus] = useState({ statusKey: '', name: '', category: 'in_progress' });
+  const [newStatus, setNewStatus] = useState({ statusKey: '', name: '', category: 'in_progress', onEnterActionsText: '' });
 
   const [showAddTransition, setShowAddTransition] = useState(false);
   const [newTr, setNewTr] = useState({
@@ -152,16 +154,19 @@ export function WorkflowEditor({ workflow, onRefresh, onNotify }: Props) {
     toStatusKey: workflow.statuses[1]?.statusKey ?? workflow.startStatusKey,
     requiredPermission: 'release:approve',
     guardRuleText: '',
+    actionsText: '',
   });
 
   const [editNodeName, setEditNodeName] = useState('');
   const [editNodeCat, setEditNodeCat] = useState('in_progress');
+  const [editNodeActionsText, setEditNodeActionsText] = useState('');
   const [editEdge, setEditEdge] = useState<{
     name: string;
     fromStatusKey: string;
     toStatusKey: string;
     requiredPermission: string;
     guardRuleText: string;
+    actionsText: string;
   } | null>(null);
 
   const initialConflict: ConflictRulesConfig = {
@@ -230,6 +235,9 @@ export function WorkflowEditor({ workflow, onRefresh, onNotify }: Props) {
     setSelectedNodeId(s.id);
     setEditNodeName(s.name);
     setEditNodeCat(s.category);
+    setEditNodeActionsText(
+      s.onEnterActions && s.onEnterActions.length > 0 ? JSON.stringify(s.onEnterActions, null, 2) : '',
+    );
   }
 
   function selectEdge(t: WorkflowTransitionItem) {
@@ -241,6 +249,7 @@ export function WorkflowEditor({ workflow, onRefresh, onNotify }: Props) {
       toStatusKey: t.toStatusKey,
       requiredPermission: t.requiredPermission,
       guardRuleText: t.guardRule ? JSON.stringify(t.guardRule, null, 2) : '',
+      actionsText: t.actions && t.actions.length > 0 ? JSON.stringify(t.actions, null, 2) : '',
     });
   }
 
@@ -304,12 +313,30 @@ export function WorkflowEditor({ workflow, onRefresh, onNotify }: Props) {
     }
   }
 
+  function parseActionsJson(text: string, label: string): unknown[] | null {
+    const trimmed = text.trim();
+    if (!trimmed) return [];
+    try {
+      const parsed = JSON.parse(trimmed);
+      if (!Array.isArray(parsed)) {
+        onNotify(`${label} must be a JSON array`, true);
+        return null;
+      }
+      return parsed;
+    } catch {
+      onNotify(`${label} must be valid JSON`, true);
+      return null;
+    }
+  }
+
   async function handleSaveNode() {
     if (!selectedNodeId) return;
+    const onEnterActions = parseActionsJson(editNodeActionsText, 'On-enter actions');
+    if (onEnterActions === null) return;
     try {
       await apiRequest(`/api/workflows/${workflow.id}/statuses/${selectedNodeId}`, {
         method: 'PATCH',
-        body: JSON.stringify({ name: editNodeName, category: editNodeCat }),
+        body: JSON.stringify({ name: editNodeName, category: editNodeCat, onEnterActions }),
       });
       await onRefresh();
       onNotify('Status updated');
@@ -340,6 +367,8 @@ export function WorkflowEditor({ workflow, onRefresh, onNotify }: Props) {
         return;
       }
     }
+    const actions = parseActionsJson(editEdge.actionsText, 'Transition actions');
+    if (actions === null) return;
     try {
       await apiRequest(`/api/workflows/${workflow.id}/transitions/${selectedEdgeId}`, {
         method: 'PATCH',
@@ -349,6 +378,7 @@ export function WorkflowEditor({ workflow, onRefresh, onNotify }: Props) {
           toStatusKey: editEdge.toStatusKey,
           requiredPermission: editEdge.requiredPermission,
           guardRule,
+          actions,
         }),
       });
       await onRefresh();
@@ -372,6 +402,8 @@ export function WorkflowEditor({ workflow, onRefresh, onNotify }: Props) {
 
   async function handleAddStatus(e: React.FormEvent) {
     e.preventDefault();
+    const onEnterActions = parseActionsJson(newStatus.onEnterActionsText, 'On-enter actions');
+    if (onEnterActions === null) return;
     try {
       await apiRequest(`/api/workflows/${workflow.id}/statuses`, {
         method: 'POST',
@@ -379,11 +411,12 @@ export function WorkflowEditor({ workflow, onRefresh, onNotify }: Props) {
           statusKey: newStatus.statusKey,
           name: newStatus.name,
           category: newStatus.category,
+          onEnterActions,
           posX: 60,
           posY: workflow.statuses.length * 90,
         }),
       });
-      setNewStatus({ statusKey: '', name: '', category: 'in_progress' });
+      setNewStatus({ statusKey: '', name: '', category: 'in_progress', onEnterActionsText: '' });
       setShowAddStatus(false);
       await onRefresh();
       onNotify('Status added');
@@ -403,6 +436,8 @@ export function WorkflowEditor({ workflow, onRefresh, onNotify }: Props) {
         return;
       }
     }
+    const actions = parseActionsJson(newTr.actionsText, 'Transition actions');
+    if (actions === null) return;
     try {
       await apiRequest(`/api/workflows/${workflow.id}/transitions`, {
         method: 'POST',
@@ -413,11 +448,11 @@ export function WorkflowEditor({ workflow, onRefresh, onNotify }: Props) {
           toStatusKey: newTr.toStatusKey,
           requiredPermission: newTr.requiredPermission,
           guardRule,
-          actions: [],
+          actions,
           displayOrder: workflow.transitions.length + 1,
         }),
       });
-      setNewTr({ ...newTr, transitionKey: '', name: '', guardRuleText: '' });
+      setNewTr({ ...newTr, transitionKey: '', name: '', guardRuleText: '', actionsText: '' });
       setShowAddTransition(false);
       await onRefresh();
       onNotify('Transition added');
@@ -728,7 +763,22 @@ export function WorkflowEditor({ workflow, onRefresh, onNotify }: Props) {
                 <option value="failed">failed</option>
               </select>
             </div>
-            <button type="button" className="btn btn-primary" onClick={handleSaveNode}>Save Status</button>
+          </div>
+          <div className="field" style={{ marginTop: 10 }}>
+            <label>On-Enter Actions (JSON array, empty = none)</label>
+            <textarea
+              className="textarea mono"
+              rows={5}
+              placeholder='[{"type": "deploy", "env": "staging"}]'
+              value={editNodeActionsText}
+              onChange={(e) => setEditNodeActionsText(e.target.value)}
+            />
+            <div className="muted" style={{ fontSize: 12, marginTop: 4 }}>
+              Supported: <code>deploy</code> (<code>env</code>), <code>rollback</code> (<code>env</code>), <code>notify</code> (<code>channel</code>, <code>template</code>, <code>recipients</code>), <code>assign</code> (<code>target</code>)
+            </div>
+          </div>
+          <div style={{ marginTop: 10 }}>
+            <button type="button" className="btn btn-primary btn-sm" onClick={handleSaveNode}>Save Status</button>
           </div>
         </div>
       )}
@@ -761,7 +811,20 @@ export function WorkflowEditor({ workflow, onRefresh, onNotify }: Props) {
           </div>
           <div className="field" style={{ marginTop: 10 }}>
             <label>Guard Rule (JSON, empty = allow)</label>
-            <textarea className="textarea" value={editEdge.guardRuleText} onChange={(e) => setEditEdge({ ...editEdge, guardRuleText: e.target.value })} />
+            <textarea className="textarea mono" value={editEdge.guardRuleText} onChange={(e) => setEditEdge({ ...editEdge, guardRuleText: e.target.value })} />
+          </div>
+          <div className="field" style={{ marginTop: 10 }}>
+            <label>Actions (JSON array, empty = none)</label>
+            <textarea
+              className="textarea mono"
+              rows={5}
+              placeholder='[{"type": "deploy", "env": "staging"}]'
+              value={editEdge.actionsText}
+              onChange={(e) => setEditEdge({ ...editEdge, actionsText: e.target.value })}
+            />
+            <div className="muted" style={{ fontSize: 12, marginTop: 4 }}>
+              Supported: <code>deploy</code> (<code>env</code>), <code>rollback</code> (<code>env</code>), <code>notify</code> (<code>channel</code>, <code>template</code>, <code>recipients</code>), <code>assign</code> (<code>target</code>)
+            </div>
           </div>
           <div style={{ marginTop: 10 }}>
             <button type="button" className="btn btn-primary btn-sm" onClick={handleSaveEdge}>Save Transition</button>
@@ -858,6 +921,16 @@ export function WorkflowEditor({ workflow, onRefresh, onNotify }: Props) {
                 </select>
               </div>
             </div>
+            <div className="field" style={{ marginTop: 10 }}>
+              <label>On-Enter Actions (JSON array, optional)</label>
+              <textarea
+                className="textarea mono"
+                rows={4}
+                placeholder='[{"type": "deploy", "env": "staging"}]'
+                value={newStatus.onEnterActionsText}
+                onChange={(e) => setNewStatus({ ...newStatus, onEnterActionsText: e.target.value })}
+              />
+            </div>
             <div className="modal-footer">
               <button type="button" className="btn" onClick={() => setShowAddStatus(false)}>Cancel</button>
               <button type="submit" className="btn btn-primary">Add Status</button>
@@ -899,7 +972,17 @@ export function WorkflowEditor({ workflow, onRefresh, onNotify }: Props) {
             </div>
             <div className="field" style={{ marginTop: 10 }}>
               <label>Guard Rule (JSON, optional)</label>
-              <textarea className="textarea" value={newTr.guardRuleText} onChange={(e) => setNewTr({ ...newTr, guardRuleText: e.target.value })} />
+              <textarea className="textarea mono" value={newTr.guardRuleText} onChange={(e) => setNewTr({ ...newTr, guardRuleText: e.target.value })} />
+            </div>
+            <div className="field" style={{ marginTop: 10 }}>
+              <label>Actions (JSON array, optional)</label>
+              <textarea
+                className="textarea mono"
+                rows={4}
+                placeholder='[{"type": "notify", "channel": "in-app", "template": "...", "recipients": ["qa@fluxa.dev"]}]'
+                value={newTr.actionsText}
+                onChange={(e) => setNewTr({ ...newTr, actionsText: e.target.value })}
+              />
             </div>
             <div className="modal-footer">
               <button type="button" className="btn" onClick={() => setShowAddTransition(false)}>Cancel</button>

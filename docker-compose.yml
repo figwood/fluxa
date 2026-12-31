@@ -12,7 +12,7 @@ services:
       DATABASE_PATH: /data/fluxa.db
       ARTIFACTS_DIR: /data/artifacts
       JWT_SECRET: ${JWT_SECRET:-change-me-in-production}
-      ENCRYPTION_KEY: ${ENCRYPTION_KEY:-change-me-base64-32-bytes}
+      ENCRYPTION_KEY: ${ENCRYPTION_KEY:-Zmx1eGEtZGV2LWVuY3J5cHRpb24ta2V5LTMydi0xMjM=}
     volumes:
       - fluxa_data:/data
 

@@ -23,8 +23,22 @@ function base64ToBytes(b64: string): Uint8Array {
   return bytes;
 }
 
-async function importAesKey(secretBase64: string): Promise<CryptoKey> {
-  const raw = base64ToBytes(secretBase64);
+async function importAesKey(secret: string): Promise<CryptoKey> {
+  const trimmed = secret.trim();
+  let raw: Uint8Array | null = null;
+  if (/^[A-Za-z0-9+/]+={0,2}$/.test(trimmed) && trimmed.length % 4 === 0) {
+    try {
+      const decoded = base64ToBytes(trimmed);
+      if (decoded.byteLength === 16 || decoded.byteLength === 24 || decoded.byteLength === 32) {
+        raw = decoded;
+      }
+    } catch {
+      raw = null;
+    }
+  }
+  if (!raw) {
+    raw = new Uint8Array(await crypto.subtle.digest('SHA-256', textEncoder.encode(trimmed)));
+  }
   return crypto.subtle.importKey('raw', raw, 'AES-GCM', false, ['encrypt', 'decrypt']);
 }
 

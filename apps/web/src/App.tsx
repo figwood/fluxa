@@ -3511,24 +3511,24 @@ export function App() {
                       <div>
                         <strong>
                           {releaseCalendar.status.allowed
-                            ? '当前可以发版 (Release Window Open)'
-                            : '当前不能发版 (Release Window Closed)'}
+                            ? 'Release Window Open'
+                            : 'Release Window Closed'}
                         </strong>
                         <div style={{ fontSize: 12, marginTop: 2, opacity: 0.9 }}>
                           {releaseCalendar.status.allowed ? (
                             <>
-                              当前窗口结束时间：
+                              Current window ends:{' '}
                               <strong className="mono">
                                 {releaseCalendar.status.currentWindowEndLocal} {releaseCalendar.status.timezone}
                               </strong>
                             </>
                           ) : (
                             <>
-                              最近可发版时间：
+                              Next available release window:{' '}
                               <strong className="mono">
                                 {releaseCalendar.status.nextAllowedStartLocal
                                   ? `${releaseCalendar.status.nextAllowedStartLocal} ${releaseCalendar.status.timezone}`
-                                  : '暂无可用窗口'}
+                                  : 'None scheduled'}
                               </strong>
                               {' · '}
                               <span>{releaseCalendar.status.reason}</span>
@@ -3542,7 +3542,7 @@ export function App() {
                       className="btn btn-sm"
                       onClick={() => navigate({ page: 'calendar' })}
                     >
-                      查看发布日历
+                      View Release Calendar
                     </button>
                   </div>
                 )}

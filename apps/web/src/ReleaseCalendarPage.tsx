@@ -191,6 +191,86 @@ export function ReleaseCalendarPage({
 
       <div className="card">
         <div className="card-header">
+          <div className="row" style={{ gap: 10, alignItems: 'center' }}>
+            <h2 className="card-title">{year} Release Calendar</h2>
+            <div className="row" style={{ gap: 4 }}>
+              <button type="button" className="btn btn-sm" onClick={() => setYear((y) => y - 1)}>
+                ← {year - 1}
+              </button>
+              <button type="button" className="btn btn-sm" onClick={() => setYear(initialYear)}>
+                Today
+              </button>
+              <button type="button" className="btn btn-sm" onClick={() => setYear((y) => y + 1)}>
+                {year + 1} →
+              </button>
+            </div>
+          </div>
+          <div className="row" style={{ gap: 14, fontSize: 12, flexWrap: 'wrap' }}>
+            <span className="row" style={{ gap: 5, alignItems: 'center' }}>
+              <span className="cal-legend-swatch is-allowed" /> Allowed ({config.startTime}–{config.endTime})
+            </span>
+            <span className="row" style={{ gap: 5, alignItems: 'center' }}>
+              <span className="cal-legend-swatch is-blocked" /> Blocked
+            </span>
+            <span className="row" style={{ gap: 5, alignItems: 'center' }}>
+              <span className="cal-legend-dot" /> Manual override
+            </span>
+          </div>
+        </div>
+
+        <div className="cal-year-grid">
+          {MONTH_NAMES.map((monthName, monthIndex) => {
+            const cells = buildMonthCells(year, monthIndex);
+            return (
+              <div key={monthName} className="cal-month-card">
+                <div className="cal-month-title">{monthName}</div>
+                <div className="cal-weekdays">
+                  {['M', 'T', 'W', 'T', 'F', 'S', 'S'].map((d, i) => (
+                    <span key={i}>{d}</span>
+                  ))}
+                </div>
+                <div className="cal-days-grid">
+                  {cells.map((cell, idx) => {
+                    if (!cell.day || !cell.dateKey) {
+                      return <span key={idx} className="cal-day-empty" />;
+                    }
+                    const evalDay = evaluateReleaseDay(cell.dateKey, config);
+                    const isToday = cell.dateKey === status.dateKey;
+                    const isOverride = evalDay.source !== 'default';
+                    const title = `${cell.dateKey}: ${
+                      evalDay.allowed ? `Allowed (${config.startTime}–${config.endTime} ${config.timezone})` : 'Blocked (full day)'
+                    }${isOverride ? ` [Manual: ${evalDay.source === 'override_allow' ? 'Allow' : 'Block'}]` : ''}`;
+
+                    return (
+                      <button
+                        key={cell.dateKey}
+                        type="button"
+                        title={title}
+                        disabled={!canEdit}
+                        onClick={() => setSelectedDate(cell.dateKey)}
+                        className={[
+                          'cal-day-cell',
+                          evalDay.allowed ? 'is-allowed' : 'is-blocked',
+                          isToday ? 'is-today' : '',
+                          isOverride ? 'is-override' : '',
+                        ]
+                          .filter(Boolean)
+                          .join(' ')}
+                      >
+                        {cell.day}
+                        {isOverride && <span className="cal-override-dot" />}
+                      </button>
+                    );
+                  })}
+                </div>
+              </div>
+            );
+          })}
+        </div>
+      </div>
+
+      <div className="card">
+        <div className="card-header">
           <div>
             <h2 className="card-title">Release Window Rules</h2>
             <p className="muted" style={{ margin: '4px 0 0', fontSize: 12 }}>
@@ -268,86 +348,6 @@ export function ReleaseCalendarPage({
             )}
           </div>
         </form>
-      </div>
-
-      <div className="card">
-        <div className="card-header">
-          <div className="row" style={{ gap: 10, alignItems: 'center' }}>
-            <h2 className="card-title">{year} Release Calendar</h2>
-            <div className="row" style={{ gap: 4 }}>
-              <button type="button" className="btn btn-sm" onClick={() => setYear((y) => y - 1)}>
-                ← {year - 1}
-              </button>
-              <button type="button" className="btn btn-sm" onClick={() => setYear(initialYear)}>
-                Today
-              </button>
-              <button type="button" className="btn btn-sm" onClick={() => setYear((y) => y + 1)}>
-                {year + 1} →
-              </button>
-            </div>
-          </div>
-          <div className="row" style={{ gap: 14, fontSize: 12, flexWrap: 'wrap' }}>
-            <span className="row" style={{ gap: 5, alignItems: 'center' }}>
-              <span className="cal-legend-swatch is-allowed" /> Allowed ({config.startTime}–{config.endTime})
-            </span>
-            <span className="row" style={{ gap: 5, alignItems: 'center' }}>
-              <span className="cal-legend-swatch is-blocked" /> Blocked
-            </span>
-            <span className="row" style={{ gap: 5, alignItems: 'center' }}>
-              <span className="cal-legend-dot" /> Manual override
-            </span>
-          </div>
-        </div>
-
-        <div className="cal-year-grid">
-          {MONTH_NAMES.map((monthName, monthIndex) => {
-            const cells = buildMonthCells(year, monthIndex);
-            return (
-              <div key={monthName} className="cal-month-card">
-                <div className="cal-month-title">{monthName}</div>
-                <div className="cal-weekdays">
-                  {['M', 'T', 'W', 'T', 'F', 'S', 'S'].map((d, i) => (
-                    <span key={i}>{d}</span>
-                  ))}
-                </div>
-                <div className="cal-days-grid">
-                  {cells.map((cell, idx) => {
-                    if (!cell.day || !cell.dateKey) {
-                      return <span key={idx} className="cal-day-empty" />;
-                    }
-                    const evalDay = evaluateReleaseDay(cell.dateKey, config);
-                    const isToday = cell.dateKey === status.dateKey;
-                    const isOverride = evalDay.source !== 'default';
-                    const title = `${cell.dateKey}: ${
-                      evalDay.allowed ? `Allowed (${config.startTime}–${config.endTime} ${config.timezone})` : 'Blocked (full day)'
-                    }${isOverride ? ` [Manual: ${evalDay.source === 'override_allow' ? 'Allow' : 'Block'}]` : ''}`;
-
-                    return (
-                      <button
-                        key={cell.dateKey}
-                        type="button"
-                        title={title}
-                        disabled={!canEdit}
-                        onClick={() => setSelectedDate(cell.dateKey)}
-                        className={[
-                          'cal-day-cell',
-                          evalDay.allowed ? 'is-allowed' : 'is-blocked',
-                          isToday ? 'is-today' : '',
-                          isOverride ? 'is-override' : '',
-                        ]
-                          .filter(Boolean)
-                          .join(' ')}
-                      >
-                        {cell.day}
-                        {isOverride && <span className="cal-override-dot" />}
-                      </button>
-                    );
-                  })}
-                </div>
-              </div>
-            );
-          })}
-        </div>
       </div>
 
       {selectedDate && selectedEval && (

@@ -1000,14 +1000,18 @@ export function createApp(options?: CreateAppOptions) {
 
   app.get('/api/systems', (c) => {
     const { state } = c.get('store');
+    const resolveUserName = (email: string) =>
+      state.users.find((u) => u.email.toLowerCase() === email.toLowerCase())?.displayName ?? email;
     return c.json({
       systems: state.systems.map((sys) => ({
         ...sys,
+        ownerName: resolveUserName(sys.ownerEmail),
         serviceCount: state.services.filter((s) => s.systemId === sys.id).length,
         members: state.systemMembers
           .filter((m) => m.systemId === sys.id)
           .map((m) => ({
             ...m,
+            userName: resolveUserName(m.userEmail),
             roleName: state.roles.find((r) => r.id === m.roleId)?.name ?? m.roleId,
           })),
       })),

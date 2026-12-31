@@ -28,10 +28,11 @@ interface SystemItem {
   name: string;
   description: string;
   ownerEmail: string;
+  ownerName?: string;
   envKeys?: string[];
   notifyGroupId?: string;
   serviceCount: number;
-  members: Array<{ id: string; userEmail: string; roleId: string; roleName: string }>;
+  members: Array<{ id: string; userEmail: string; userName?: string; roleId: string; roleName: string }>;
 }
 
 interface EnvItem {
@@ -1287,7 +1288,6 @@ export function App() {
                             <th>Owner</th>
                             <th>Environments</th>
                             <th>Notify Group</th>
-                            <th>Services</th>
                             <th>Members</th>
                             <th style={{ width: 150 }}>Actions</th>
                           </tr>
@@ -1295,7 +1295,7 @@ export function App() {
                         <tbody>
                           {filteredSystems.length === 0 ? (
                             <tr>
-                              <td colSpan={8} className="muted" style={{ textAlign: 'center', padding: 24 }}>
+                              <td colSpan={7} className="muted" style={{ textAlign: 'center', padding: 24 }}>
                                 No systems match your search.
                               </td>
                             </tr>
@@ -1307,7 +1307,11 @@ export function App() {
                                   <strong>{sys.name}</strong>
                                   {sys.description && <div className="muted">{sys.description}</div>}
                                 </td>
-                                <td>{sys.ownerEmail}</td>
+                                <td>
+                                  {sys.ownerName ??
+                                    demoUsers.find((u) => u.email.toLowerCase() === sys.ownerEmail.toLowerCase())?.displayName ??
+                                    sys.ownerEmail}
+                                </td>
                                 <td>
                                   <div className="row">
                                     {(sys.envKeys ?? []).length === 0 && <span className="muted">—</span>}
@@ -1328,23 +1332,17 @@ export function App() {
                                   })()}
                                 </td>
                                 <td>
-                                  <button
-                                    type="button"
-                                    className="btn btn-sm"
-                                    onClick={() => {
-                                      setCatalogServiceSystemFilter(sys.id);
-                                      setCatalogSubTab('services');
-                                    }}
-                                  >
-                                    {sys.serviceCount} services
-                                  </button>
-                                </td>
-                                <td>
                                   <div className="row">
                                     {sys.members.length === 0 && <span className="muted">—</span>}
-                                    {sys.members.map((m) => (
-                                      <span key={m.id} className="badge">{m.userEmail}: {m.roleName}</span>
-                                    ))}
+                                    {sys.members.map((m) => {
+                                      const memberName =
+                                        m.userName ??
+                                        demoUsers.find((u) => u.email.toLowerCase() === m.userEmail.toLowerCase())?.displayName ??
+                                        m.userEmail;
+                                      return (
+                                        <span key={m.id} className="badge">{memberName}: {m.roleName}</span>
+                                      );
+                                    })}
                                   </div>
                                 </td>
                                 <td>

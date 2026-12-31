@@ -257,6 +257,7 @@ export function App() {
 
   // Forms & interactive states
   const [statsRange, setStatsRange] = useState<'7d' | '30d'>('7d');
+  const [selectedWorkflowId, setSelectedWorkflowId] = useState<string>('');
   const [newSys, setNewSys] = useState({ code: '', name: '', description: '', ownerEmail: 'lead@fluxa.dev', envKeys: ['staging', 'prod'] as string[], notifyGroupId: '' });
   const [newEnv, setNewEnv] = useState({ key: '', name: '', runtimeType: 'k8s' as 'k8s' | 'vm', requiresApproval: false, runtimeConfigJson: '{}' });
   const [newSvc, setNewSvc] = useState({ systemId: 'sys-payments', slug: '', name: '', repoProvider: 'github', repoRef: '' });
@@ -2568,27 +2569,57 @@ export function App() {
             );
           })()}
 
-          {tab === 'workflows' && canAccessTab('workflows') && (
-            <>
-              {workflows.map((wf) => (
-                <WorkflowEditor
-                  key={wf.id}
-                  workflow={wf}
-                  onRefresh={refreshAll}
-                  onNotify={notify}
-                />
-              ))}
-
-              <div className="card">
-                <div className="card-header">
-                  <h2 className="card-title">Rule Tester</h2>
-                  <button type="button" className="btn btn-primary btn-sm" onClick={handleEvalRule}>Evaluate as {currentUser?.email ?? 'guest'}</button>
+          {tab === 'workflows' && canAccessTab('workflows') && (() => {
+            const selectedWorkflow = workflows.find((wf) => wf.id === selectedWorkflowId) ?? null;
+            return (
+              <>
+                <div className="card">
+                  <div className="card-header" style={{ marginBottom: 0 }}>
+                    <h2 className="card-title">Workflow</h2>
+                    <div style={{ minWidth: 280 }}>
+                      <select
+                        className="select"
+                        style={{ width: '100%' }}
+                        value={selectedWorkflowId}
+                        onChange={(e) => setSelectedWorkflowId(e.target.value)}
+                      >
+                        <option value="">-- Select a workflow --</option>
+                        {workflows.map((wf) => (
+                          <option key={wf.id} value={wf.id}>
+                            {wf.name} ({wf.id})
+                          </option>
+                        ))}
+                      </select>
+                    </div>
+                  </div>
                 </div>
-                <textarea className="textarea" value={ruleInput} onChange={(e) => setRuleInput(e.target.value)} />
-                {ruleResult && <pre className="code-block" style={{ marginTop: 10 }}>{ruleResult}</pre>}
-              </div>
-            </>
-          )}
+
+                {selectedWorkflow ? (
+                  <WorkflowEditor
+                    key={selectedWorkflow.id}
+                    workflow={selectedWorkflow}
+                    onRefresh={refreshAll}
+                    onNotify={notify}
+                  />
+                ) : (
+                  <div className="card">
+                    <div style={{ color: 'var(--text-muted)', fontSize: 13 }}>
+                      Select a workflow from the dropdown above to view and edit its diagram, statuses, transitions, and conflict rules.
+                    </div>
+                  </div>
+                )}
+
+                <div className="card">
+                  <div className="card-header">
+                    <h2 className="card-title">Rule Tester</h2>
+                    <button type="button" className="btn btn-primary btn-sm" onClick={handleEvalRule}>Evaluate as {currentUser?.email ?? 'guest'}</button>
+                  </div>
+                  <textarea className="textarea" value={ruleInput} onChange={(e) => setRuleInput(e.target.value)} />
+                  {ruleResult && <pre className="code-block" style={{ marginTop: 10 }}>{ruleResult}</pre>}
+                </div>
+              </>
+            );
+          })()}
 
           {tab === 'governance' && canAccessTab('governance') && (
             <>

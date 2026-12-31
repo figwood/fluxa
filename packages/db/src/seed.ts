@@ -92,6 +92,7 @@ export interface SeedWorkflow {
   name: string;
   description: string;
   startStatusKey: string;
+  conflictRulesJson: string;
   createdAt: number;
 }
 
@@ -127,6 +128,7 @@ export interface SeedRelease {
   envKey: string;
   title: string;
   description: string;
+  ccTo: string;
   statusKey: string;
   reporterEmail: string;
   assigneeEmail: string | null;
@@ -339,14 +341,30 @@ export function createSeedData(now = Date.now()) {
     {
       id: 'wf-golden-path',
       name: 'Golden Path Release',
-      description: 'Draft → Deploy Staging → QA Review → Prod Approval → Approved → Deploy Prod → Released.',
+      description: 'Draft → Conflict Check → Deploy Staging → QA Review → Prod Approval → Approved → Deploy Prod → Released.',
       startStatusKey: 'draft',
+      conflictRulesJson: JSON.stringify({
+        noDuplicateServices: true,
+        noVersionDowngrade: true,
+        blockOnEarlierPendingRelease: true,
+        terminalStatuses: ['released', 'rolled_back', 'rejected'],
+      }),
       createdAt: now - 30 * day,
     },
   ];
 
   const workflowStatuses: SeedWorkflowStatus[] = [
     { id: 'ws-draft', workflowId: 'wf-golden-path', statusKey: 'draft', name: 'Draft', category: 'draft', onEnterActionsJson: '[]', posX: 60, posY: 0 },
+    {
+      id: 'ws-conflict',
+      workflowId: 'wf-golden-path',
+      statusKey: 'conflict_check',
+      name: 'Conflict Check',
+      category: 'in_progress',
+      onEnterActionsJson: '[]',
+      posX: 60,
+      posY: 128,
+    },
     {
       id: 'ws-staging',
       workflowId: 'wf-golden-path',
@@ -355,7 +373,7 @@ export function createSeedData(now = Date.now()) {
       category: 'deploying',
       onEnterActionsJson: JSON.stringify([{ type: 'deploy', env: 'staging' }]),
       posX: 60,
-      posY: 128,
+      posY: 256,
     },
     {
       id: 'ws-qa',
@@ -365,7 +383,7 @@ export function createSeedData(now = Date.now()) {
       category: 'approval',
       onEnterActionsJson: JSON.stringify([{ type: 'notify', channel: 'in-app', template: 'Staging ready for QA verification', recipients: ['qa@fluxa.dev'] }]),
       posX: 60,
-      posY: 256,
+      posY: 384,
     },
     {
       id: 'ws-pending',
@@ -375,9 +393,9 @@ export function createSeedData(now = Date.now()) {
       category: 'approval',
       onEnterActionsJson: JSON.stringify([{ type: 'notify', channel: 'in-app', template: 'QA passed — awaiting Tech Leader approval', recipients: ['lead@fluxa.dev'] }]),
       posX: 60,
-      posY: 384,
+      posY: 512,
     },
-    { id: 'ws-approved', workflowId: 'wf-golden-path', statusKey: 'approved', name: 'Approved', category: 'in_progress', onEnterActionsJson: '[]', posX: 60, posY: 512 },
+    { id: 'ws-approved', workflowId: 'wf-golden-path', statusKey: 'approved', name: 'Approved', category: 'in_progress', onEnterActionsJson: '[]', posX: 60, posY: 640 },
     {
       id: 'ws-deploying',
       workflowId: 'wf-golden-path',
@@ -386,10 +404,10 @@ export function createSeedData(now = Date.now()) {
       category: 'deploying',
       onEnterActionsJson: JSON.stringify([{ type: 'deploy', env: 'prod' }]),
       posX: 60,
-      posY: 640,
+      posY: 768,
     },
-    { id: 'ws-released', workflowId: 'wf-golden-path', statusKey: 'released', name: 'Released', category: 'done', onEnterActionsJson: '[]', posX: 60, posY: 768 },
-    { id: 'ws-rejected', workflowId: 'wf-golden-path', statusKey: 'rejected', name: 'Rejected', category: 'failed', onEnterActionsJson: '[]', posX: 330, posY: 320 },
+    { id: 'ws-released', workflowId: 'wf-golden-path', statusKey: 'released', name: 'Released', category: 'done', onEnterActionsJson: '[]', posX: 60, posY: 896 },
+    { id: 'ws-rejected', workflowId: 'wf-golden-path', statusKey: 'rejected', name: 'Rejected', category: 'failed', onEnterActionsJson: '[]', posX: 330, posY: 448 },
     {
       id: 'ws-rolled-back',
       workflowId: 'wf-golden-path',
@@ -398,22 +416,34 @@ export function createSeedData(now = Date.now()) {
       category: 'failed',
       onEnterActionsJson: JSON.stringify([{ type: 'rollback', env: 'prod' }]),
       posX: 330,
-      posY: 704,
+      posY: 832,
     },
   ];
 
   const workflowTransitions: SeedWorkflowTransition[] = [
     {
+      id: 'wt-conflict-check',
+      workflowId: 'wf-golden-path',
+      transitionKey: 'run_conflict_check',
+      name: 'Run Conflict Check',
+      fromStatusKey: 'draft,rejected',
+      toStatusKey: 'conflict_check',
+      requiredPermission: 'release:create',
+      guardRuleJson: JSON.stringify({ any: [{ isReporter: true }, { inSystemRole: 'tech_leader' }] }),
+      actionsJson: '[]',
+      displayOrder: 1,
+    },
+    {
       id: 'wt-deploy-staging',
       workflowId: 'wf-golden-path',
       transitionKey: 'deploy_staging',
       name: 'Deploy to Staging',
-      fromStatusKey: 'draft,rejected',
+      fromStatusKey: 'conflict_check',
       toStatusKey: 'staging_deploying',
       requiredPermission: 'release:create',
       guardRuleJson: JSON.stringify({ any: [{ isReporter: true }, { inSystemRole: 'tech_leader' }] }),
       actionsJson: JSON.stringify([{ type: 'deploy', env: 'staging' }]),
-      displayOrder: 1,
+      displayOrder: 2,
     },
     {
       id: 'wt-submit-qa',
@@ -425,7 +455,7 @@ export function createSeedData(now = Date.now()) {
       requiredPermission: 'service:deploy',
       guardRuleJson: null,
       actionsJson: '[]',
-      displayOrder: 2,
+      displayOrder: 3,
     },
     {
       id: 'wt-qa-approve',
@@ -437,7 +467,7 @@ export function createSeedData(now = Date.now()) {
       requiredPermission: 'release:qa_approve',
       guardRuleJson: JSON.stringify({ inSystemRole: 'qa' }),
       actionsJson: '[]',
-      displayOrder: 3,
+      displayOrder: 4,
     },
     {
       id: 'wt-qa-reject',
@@ -449,7 +479,7 @@ export function createSeedData(now = Date.now()) {
       requiredPermission: 'release:qa_approve',
       guardRuleJson: JSON.stringify({ inSystemRole: 'qa' }),
       actionsJson: '[]',
-      displayOrder: 4,
+      displayOrder: 5,
     },
     {
       id: 'wt-approve',
@@ -461,7 +491,7 @@ export function createSeedData(now = Date.now()) {
       requiredPermission: 'release:approve',
       guardRuleJson: JSON.stringify({ all: [{ inSystemRole: 'tech_leader' }, { neq: ['$operator', '$reporter'] }] }),
       actionsJson: '[]',
-      displayOrder: 5,
+      displayOrder: 6,
     },
     {
       id: 'wt-reject',
@@ -473,7 +503,7 @@ export function createSeedData(now = Date.now()) {
       requiredPermission: 'release:approve',
       guardRuleJson: JSON.stringify({ inSystemRole: 'tech_leader' }),
       actionsJson: '[]',
-      displayOrder: 6,
+      displayOrder: 7,
     },
     {
       id: 'wt-deploy',
@@ -485,7 +515,7 @@ export function createSeedData(now = Date.now()) {
       requiredPermission: 'service:deploy',
       guardRuleJson: null,
       actionsJson: JSON.stringify([{ type: 'deploy', env: 'prod' }]),
-      displayOrder: 7,
+      displayOrder: 8,
     },
     {
       id: 'wt-complete',
@@ -497,7 +527,7 @@ export function createSeedData(now = Date.now()) {
       requiredPermission: 'service:deploy',
       guardRuleJson: null,
       actionsJson: '[]',
-      displayOrder: 8,
+      displayOrder: 9,
     },
     {
       id: 'wt-rollback',
@@ -509,7 +539,7 @@ export function createSeedData(now = Date.now()) {
       requiredPermission: 'service:deploy',
       guardRuleJson: null,
       actionsJson: JSON.stringify([{ type: 'rollback', env: 'prod' }]),
-      displayOrder: 9,
+      displayOrder: 10,
     },
   ];
 
@@ -522,6 +552,7 @@ export function createSeedData(now = Date.now()) {
       envKey: 'prod',
       title: 'Checkout API v1.3.2 latency patch',
       description: 'Reduces p99 payment intent creation latency by pooling upstream connections.',
+      ccTo: 'lead@fluxa.dev, admin@fluxa.dev',
       statusKey: 'qa_review',
       reporterEmail: 'dev@fluxa.dev',
       assigneeEmail: 'qa@fluxa.dev',
@@ -536,6 +567,7 @@ export function createSeedData(now = Date.now()) {
       envKey: 'prod',
       title: 'Edge Router v2.1.0 HTTP/3 rollout',
       description: 'Enables HTTP/3 coalescing after staging soak test.',
+      ccTo: 'qa@fluxa.dev',
       statusKey: 'pending_approval',
       reporterEmail: 'dev@fluxa.dev',
       assigneeEmail: 'lead@fluxa.dev',
@@ -550,6 +582,7 @@ export function createSeedData(now = Date.now()) {
       envKey: 'prod',
       title: 'Ledger Worker v1.3.1 retry guard',
       description: 'Adds idempotency key checks on webhook retries.',
+      ccTo: '',
       statusKey: 'released',
       reporterEmail: 'dev@fluxa.dev',
       assigneeEmail: 'lead@fluxa.dev',
@@ -564,6 +597,7 @@ export function createSeedData(now = Date.now()) {
       envKey: 'prod',
       title: 'Edge Router v2.0.5 rate limit fix',
       description: 'Fixes burst token bucket calculation.',
+      ccTo: '',
       statusKey: 'released',
       reporterEmail: 'lead@fluxa.dev',
       assigneeEmail: 'admin@fluxa.dev',
@@ -578,6 +612,7 @@ export function createSeedData(now = Date.now()) {
       envKey: 'prod',
       title: 'Checkout API v1.3.0 tax helper',
       description: 'Rolled back due to mismatch in VAT rounding.',
+      ccTo: 'lead@fluxa.dev',
       statusKey: 'rolled_back',
       reporterEmail: 'dev@fluxa.dev',
       assigneeEmail: 'lead@fluxa.dev',
@@ -592,6 +627,7 @@ export function createSeedData(now = Date.now()) {
       envKey: 'prod',
       title: 'Ledger Worker v1.2.9 metrics',
       description: 'Adds Prometheus latency histograms.',
+      ccTo: '',
       statusKey: 'released',
       reporterEmail: 'dev@fluxa.dev',
       assigneeEmail: 'lead@fluxa.dev',
@@ -606,6 +642,7 @@ export function createSeedData(now = Date.now()) {
       envKey: 'prod',
       title: 'Edge Router v2.0.4 TLS 1.3 tuning',
       description: 'Improves handshake reuse.',
+      ccTo: '',
       statusKey: 'released',
       reporterEmail: 'admin@fluxa.dev',
       assigneeEmail: 'admin@fluxa.dev',
@@ -620,6 +657,7 @@ export function createSeedData(now = Date.now()) {
       envKey: 'prod',
       title: 'Checkout API v1.2.8 coupon validation',
       description: 'Prevents duplicate coupon stacking.',
+      ccTo: '',
       statusKey: 'released',
       reporterEmail: 'dev@fluxa.dev',
       assigneeEmail: 'lead@fluxa.dev',

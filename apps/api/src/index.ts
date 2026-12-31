@@ -12,16 +12,20 @@ import {
   createWorkflowStatusSchema,
   createWorkflowTransitionSchema,
   evaluateCondition,
+  evaluateConflictChecks,
   loginSchema,
   mergeEnvVars,
+  normalizeConflictConfig,
   redactEnvVars,
   registerSchema,
   transitionReleaseSchema,
   updateEnvironmentSchema,
   updateIntegrationSchema,
+  updateReleaseSchema,
   updateServiceSchema,
   updateSystemSchema,
   upsertEnvVarSchema,
+  type ConflictCheckConfig,
   type RuleAction,
   type RuleCondition,
   type RuleContext,
@@ -1019,6 +1023,7 @@ export function createApp(options?: CreateAppOptions) {
     return c.json({
       workflows: state.workflows.map((wf) => ({
         ...wf,
+        conflictRules: normalizeConflictConfig(safeJsonParse<Partial<ConflictCheckConfig>>(wf.conflictRulesJson, {})),
         statuses: state.workflowStatuses
           .filter((s) => s.workflowId === wf.id)
           .map((s) => ({ ...s, onEnterActions: safeJsonParse<RuleAction[]>(s.onEnterActionsJson, []) })),
@@ -1040,6 +1045,7 @@ export function createApp(options?: CreateAppOptions) {
     if (!wf) return c.json({ error: 'Workflow not found' }, 404);
     return c.json({
       ...wf,
+      conflictRules: normalizeConflictConfig(safeJsonParse<Partial<ConflictCheckConfig>>(wf.conflictRulesJson, {})),
       statuses: state.workflowStatuses
         .filter((s) => s.workflowId === wf.id)
         .map((s) => ({ ...s, onEnterActions: safeJsonParse<RuleAction[]>(s.onEnterActionsJson, []) })),
@@ -1060,7 +1066,12 @@ export function createApp(options?: CreateAppOptions) {
     const store = c.get('store');
     const parsed = createWorkflowSchema.safeParse(await c.req.json());
     if (!parsed.success) return c.json({ error: 'Invalid payload', issues: parsed.error.issues }, 400);
-    const wf = { id: crypto.randomUUID(), ...parsed.data, createdAt: Date.now() };
+    const wf = {
+      id: crypto.randomUUID(),
+      ...parsed.data,
+      conflictRulesJson: JSON.stringify(normalizeConflictConfig({})),
+      createdAt: Date.now(),
+    };
     store.state.workflows.push(wf);
     store.state.workflowStatuses.push({
       id: crypto.randomUUID(),
@@ -1082,6 +1093,46 @@ export function createApp(options?: CreateAppOptions) {
     });
     await store.persist();
     return c.json(wf, 201);
+  });
+
+  app.patch('/api/workflows/:id', async (c) => {
+    const actor = requireActor(c);
+    if (!actor) return c.json({ error: 'Unauthorized' }, 401);
+    const store = c.get('store');
+    const access = store.getUserPermissions(actor.email);
+    if (!checkPermission('workflow:write', access) && !access.isSysAdmin) {
+      return c.json({ error: 'Forbidden: requires workflow:write permission' }, 403);
+    }
+    const wf = store.state.workflows.find((w) => w.id === c.req.param('id'));
+    if (!wf) return c.json({ error: 'Workflow not found' }, 404);
+    const body = (await c.req.json()) as {
+      name?: string;
+      description?: string;
+      conflictRules?: Partial<ConflictCheckConfig>;
+    };
+    const before = { ...wf };
+    if (typeof body.name === 'string' && body.name.trim()) wf.name = body.name.trim();
+    if (typeof body.description === 'string') wf.description = body.description;
+    if (body.conflictRules && typeof body.conflictRules === 'object') {
+      const merged = normalizeConflictConfig({
+        ...safeJsonParse<Partial<ConflictCheckConfig>>(wf.conflictRulesJson, {}),
+        ...body.conflictRules,
+      });
+      wf.conflictRulesJson = JSON.stringify(merged);
+    }
+    store.recordAudit({
+      entityType: 'workflow',
+      entityId: wf.id,
+      action: 'workflow:update',
+      actorEmail: actor.email,
+      beforeJson: JSON.stringify(before),
+      afterJson: JSON.stringify(wf),
+    });
+    await store.persist();
+    return c.json({
+      ...wf,
+      conflictRules: normalizeConflictConfig(safeJsonParse<Partial<ConflictCheckConfig>>(wf.conflictRulesJson, {})),
+    });
   });
 
   app.post('/api/workflows/:id/statuses', async (c) => {
@@ -1263,6 +1314,60 @@ export function createApp(options?: CreateAppOptions) {
   // Releases & Transitions
   // -------------------------------------------------------------------------
 
+  function runReleaseConflictCheck(store: FluxaStore, release: (typeof store.state.releases)[number]) {
+    const { state } = store;
+    const wf = state.workflows.find((w) => w.id === release.workflowId);
+    const config = normalizeConflictConfig(safeJsonParse<Partial<ConflictCheckConfig>>(wf?.conflictRulesJson, {}));
+    const items = state.releaseItems
+      .filter((ri) => ri.releaseId === release.id)
+      .sort((a, b) => a.sortOrder - b.sortOrder)
+      .map((ri) => {
+        const service = state.services.find((s) => s.id === ri.serviceId);
+        const prodState = state.serviceEnvStates.find(
+          (st) => st.serviceId === ri.serviceId && st.envKey === 'prod',
+        );
+        return {
+          serviceId: ri.serviceId,
+          serviceSlug: service?.slug ?? ri.serviceId,
+          targetVersion: ri.targetVersion,
+          activeProdVersion: prodState?.activeVersion ?? '',
+        };
+      });
+    const otherReleases = state.releases
+      .filter((r) => r.id !== release.id)
+      .map((r) => ({
+        id: r.id,
+        releaseKey: r.releaseKey,
+        statusKey: r.statusKey,
+        createdAt: r.createdAt,
+        serviceIds: state.releaseItems.filter((ri) => ri.releaseId === r.id).map((ri) => ri.serviceId),
+      }));
+    return evaluateConflictChecks({
+      releaseId: release.id,
+      releaseCreatedAt: release.createdAt,
+      items,
+      otherReleases,
+      config,
+    });
+  }
+
+  function buildReleaseHistory(store: FluxaStore, releaseId: string) {
+    const { state } = store;
+    const userMap = new Map(state.users.map((u) => [u.email.toLowerCase(), u.displayName]));
+    return state.auditLogs
+      .filter((log) => log.entityId === releaseId)
+      .sort((a, b) => b.createdAt - a.createdAt)
+      .map((log) => ({
+        id: log.id,
+        action: log.action,
+        actorEmail: log.actorEmail,
+        actorName: userMap.get(log.actorEmail.toLowerCase()) ?? log.actorEmail,
+        before: safeJsonParse<Record<string, unknown> | null>(log.beforeJson, null),
+        after: safeJsonParse<Record<string, unknown> | null>(log.afterJson, null),
+        createdAt: log.createdAt,
+      }));
+  }
+
   function enrichRelease(store: FluxaStore, release: (typeof store.state.releases)[number], actorEmail?: string) {
     const { state } = store;
     const system = state.systems.find((s) => s.id === release.systemId);
@@ -1272,9 +1377,23 @@ export function createApp(options?: CreateAppOptions) {
       .sort((a, b) => a.sortOrder - b.sortOrder)
       .map((ri) => {
         const service = state.services.find((s) => s.id === ri.serviceId);
-        return { ...ri, serviceSlug: service?.slug ?? ri.serviceId, serviceName: service?.name ?? ri.serviceId };
+        const stagingState = state.serviceEnvStates.find(
+          (st) => st.serviceId === ri.serviceId && st.envKey === 'staging',
+        );
+        const prodState = state.serviceEnvStates.find(
+          (st) => st.serviceId === ri.serviceId && st.envKey === 'prod',
+        );
+        return {
+          ...ri,
+          serviceSlug: service?.slug ?? ri.serviceId,
+          serviceName: service?.name ?? ri.serviceId,
+          stagingPrevVersion: stagingState?.activeVersion ?? '',
+          prodPrevVersion: prodState?.activeVersion ?? ri.previousVersion ?? '',
+        };
       });
     const deployments = state.deploymentRuns.filter((d) => d.releaseId === release.id);
+    const conflictCheck = runReleaseConflictCheck(store, release);
+    const history = buildReleaseHistory(store, release.id);
 
     const transitions = state.workflowTransitions
       .filter((t) => t.workflowId === release.workflowId)
@@ -1324,6 +1443,7 @@ export function createApp(options?: CreateAppOptions) {
 
     return {
       ...release,
+      ccTo: release.ccTo ?? '',
       reporterName: reporterUser?.displayName ?? release.reporterEmail,
       assigneeName: assigneeUser?.displayName ?? release.assigneeEmail ?? null,
       systemName: system?.name ?? release.systemId,
@@ -1331,6 +1451,8 @@ export function createApp(options?: CreateAppOptions) {
       workflowName: wf?.name ?? release.workflowId,
       items,
       deployments,
+      conflictCheck,
+      history,
       availableTransitions: transitions,
     };
   }
@@ -1355,6 +1477,58 @@ export function createApp(options?: CreateAppOptions) {
     return c.json(enrichRelease(store, rel, actor?.email));
   });
 
+  app.get('/api/releases/:id/history', (c) => {
+    const store = c.get('store');
+    const rel = store.state.releases.find((r) => r.id === c.req.param('id') || r.releaseKey === c.req.param('id'));
+    if (!rel) return c.json({ error: 'Release not found' }, 404);
+    return c.json({ history: buildReleaseHistory(store, rel.id) });
+  });
+
+  app.post('/api/releases/:id/conflict-check', async (c) => {
+    const actor = requireActor(c);
+    if (!actor) return c.json({ error: 'Unauthorized' }, 401);
+    const store = c.get('store');
+    const rel = store.state.releases.find((r) => r.id === c.req.param('id') || r.releaseKey === c.req.param('id'));
+    if (!rel) return c.json({ error: 'Release not found' }, 404);
+    const result = runReleaseConflictCheck(store, rel);
+    store.recordAudit({
+      entityType: 'release',
+      entityId: rel.id,
+      action: 'release:conflict_check',
+      actorEmail: actor.email,
+      beforeJson: null,
+      afterJson: JSON.stringify({ passed: result.passed, issueCount: result.issues.length, issues: result.issues.map((i) => i.message) }),
+    });
+    await store.persist();
+    return c.json(result);
+  });
+
+  app.patch('/api/releases/:id', async (c) => {
+    const actor = requireActor(c);
+    if (!actor) return c.json({ error: 'Unauthorized' }, 401);
+    const store = c.get('store');
+    const rel = store.state.releases.find((r) => r.id === c.req.param('id') || r.releaseKey === c.req.param('id'));
+    if (!rel) return c.json({ error: 'Release not found' }, 404);
+    const parsed = updateReleaseSchema.safeParse(await c.req.json());
+    if (!parsed.success) return c.json({ error: 'Invalid payload', issues: parsed.error.issues }, 400);
+    const before = { title: rel.title, description: rel.description, ccTo: rel.ccTo ?? '' };
+    if (parsed.data.title !== undefined) rel.title = parsed.data.title;
+    if (parsed.data.description !== undefined) rel.description = parsed.data.description;
+    if (parsed.data.ccTo !== undefined) rel.ccTo = parsed.data.ccTo;
+    rel.updatedAt = Date.now();
+    const after = { title: rel.title, description: rel.description, ccTo: rel.ccTo ?? '' };
+    store.recordAudit({
+      entityType: 'release',
+      entityId: rel.id,
+      action: 'release:update',
+      actorEmail: actor.email,
+      beforeJson: JSON.stringify(before),
+      afterJson: JSON.stringify(after),
+    });
+    await store.persist();
+    return c.json(enrichRelease(store, rel, actor.email));
+  });
+
   app.post('/api/releases', async (c) => {
     const actor = requireActor(c);
     if (!actor) return c.json({ error: 'Unauthorized' }, 401);
@@ -1373,6 +1547,23 @@ export function createApp(options?: CreateAppOptions) {
       return c.json({ error: 'Forbidden: requires release:create permission' }, 403);
     }
 
+    const wfConfig = normalizeConflictConfig(safeJsonParse<Partial<ConflictCheckConfig>>(wf.conflictRulesJson, {}));
+    if (wfConfig.noDuplicateServices) {
+      const seen = new Set<string>();
+      for (const item of parsed.data.services) {
+        if (seen.has(item.serviceId)) {
+          const svc = store.state.services.find((s) => s.id === item.serviceId);
+          return c.json(
+            {
+              error: `Duplicate service "${svc?.slug ?? item.serviceId}" is not allowed in the same release.`,
+            },
+            409,
+          );
+        }
+        seen.add(item.serviceId);
+      }
+    }
+
     store.state.releaseCounter += 1;
     const now = Date.now();
     const release = {
@@ -1383,6 +1574,7 @@ export function createApp(options?: CreateAppOptions) {
       envKey: parsed.data.envKey,
       title: parsed.data.title,
       description: parsed.data.description,
+      ccTo: parsed.data.ccTo ?? '',
       statusKey: wf.startStatusKey,
       reporterEmail: actor.email,
       assigneeEmail: sys.ownerEmail,
@@ -1411,7 +1603,16 @@ export function createApp(options?: CreateAppOptions) {
       action: 'release:create',
       actorEmail: actor.email,
       beforeJson: null,
-      afterJson: JSON.stringify({ releaseKey: release.releaseKey, title: release.title, envKey: release.envKey }),
+      afterJson: JSON.stringify({
+        releaseKey: release.releaseKey,
+        title: release.title,
+        systemCode: sys.code,
+        ccTo: release.ccTo,
+        services: parsed.data.services.map((s) => {
+          const svc = store.state.services.find((x) => x.id === s.serviceId);
+          return `${svc?.slug ?? s.serviceId}@${s.targetVersion}`;
+        }),
+      }),
     });
     await store.persist();
     return c.json(enrichRelease(store, release, actor.email), 201);
@@ -1460,6 +1661,17 @@ export function createApp(options?: CreateAppOptions) {
     });
     if (!ruleOk) {
       return c.json({ error: 'Forbidden: blocked by workflow guard rule' }, 403);
+    }
+
+    if (
+      transition.toStatusKey === 'staging_deploying' ||
+      transition.transitionKey === 'deploy_staging' ||
+      transition.transitionKey === 'deploy'
+    ) {
+      const check = runReleaseConflictCheck(store, rel);
+      if (!check.passed) {
+        return c.json({ error: 'Conflict check failed', issues: check.issues }, 409);
+      }
     }
 
     const prevStatus = rel.statusKey;

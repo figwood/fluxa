@@ -20,11 +20,19 @@ export interface WorkflowTransitionItem {
   guardRule: Record<string, unknown> | null;
 }
 
+export interface ConflictRulesConfig {
+  noDuplicateServices: boolean;
+  noVersionDowngrade: boolean;
+  blockOnEarlierPendingRelease: boolean;
+  terminalStatuses: string[];
+}
+
 export interface WorkflowData {
   id: string;
   name: string;
   description: string;
   startStatusKey: string;
+  conflictRules?: Partial<ConflictRulesConfig>;
   statuses: WorkflowStatusItem[];
   transitions: WorkflowTransitionItem[];
 }
@@ -155,6 +163,40 @@ export function WorkflowEditor({ workflow, onRefresh, onNotify }: Props) {
     requiredPermission: string;
     guardRuleText: string;
   } | null>(null);
+
+  const initialConflict: ConflictRulesConfig = {
+    noDuplicateServices: workflow.conflictRules?.noDuplicateServices ?? true,
+    noVersionDowngrade: workflow.conflictRules?.noVersionDowngrade ?? true,
+    blockOnEarlierPendingRelease: workflow.conflictRules?.blockOnEarlierPendingRelease ?? true,
+    terminalStatuses: workflow.conflictRules?.terminalStatuses ?? ['released', 'rolled_back', 'rejected'],
+  };
+  const [showConflictEditor, setShowConflictEditor] = useState(false);
+  const [conflictJsonText, setConflictJsonText] = useState(JSON.stringify(initialConflict, null, 2));
+
+  function updateConflictField<K extends keyof ConflictRulesConfig>(key: K, value: ConflictRulesConfig[K]) {
+    let current = initialConflict;
+    try {
+      current = { ...initialConflict, ...(JSON.parse(conflictJsonText) as Partial<ConflictRulesConfig>) };
+    } catch {
+      // fall back to initialConflict
+    }
+    const next = { ...current, [key]: value };
+    setConflictJsonText(JSON.stringify(next, null, 2));
+  }
+
+  async function handleSaveConflictRules() {
+    try {
+      const parsed = JSON.parse(conflictJsonText) as Partial<ConflictRulesConfig>;
+      await apiRequest(`/api/workflows/${workflow.id}`, {
+        method: 'PATCH',
+        body: JSON.stringify({ conflictRules: parsed }),
+      });
+      await onRefresh();
+      onNotify('Saved conflict check rules');
+    } catch (err) {
+      onNotify(err instanceof Error ? err.message : 'Invalid conflict rules JSON', true);
+    }
+  }
 
   const autoPositions = useMemo(() => computeTopDownLayout(workflow), [workflow]);
   const useAutoFallback = useMemo(() => isLegacyHorizontalLayout(workflow.statuses), [workflow.statuses]);
@@ -533,6 +575,9 @@ export function WorkflowEditor({ workflow, onRefresh, onNotify }: Props) {
             <input type="checkbox" checked={showLabels} onChange={(e) => setShowLabels(e.target.checked)} />
             <span>Show transition labels</span>
           </label>
+          <button type="button" className="btn btn-sm" onClick={() => setShowConflictEditor((v) => !v)}>
+            {showConflictEditor ? 'Hide Conflict Rules' : 'Conflict Rules'}
+          </button>
           <button type="button" className="btn btn-sm" onClick={handleAutoLayout}>Auto Layout</button>
           <button type="button" className="btn btn-sm" onClick={() => setShowAddStatus(true)}>+ Add Status</button>
           <button type="button" className="btn btn-primary btn-sm" onClick={() => setShowAddTransition(true)}>+ Add Transition</button>
@@ -721,6 +766,67 @@ export function WorkflowEditor({ workflow, onRefresh, onNotify }: Props) {
           <div style={{ marginTop: 10 }}>
             <button type="button" className="btn btn-primary btn-sm" onClick={handleSaveEdge}>Save Transition</button>
           </div>
+        </div>
+      )}
+
+      {showConflictEditor && (
+        <div className="wf-inspector" style={{ marginTop: 14 }}>
+          <div className="wf-inspector-header">
+            <strong>Conflict Check Rules (Pre-Staging Gate)</strong>
+            <button type="button" className="btn btn-sm" onClick={() => setShowConflictEditor(false)}>Close</button>
+          </div>
+          {(() => {
+            let parsedCfg: ConflictRulesConfig = initialConflict;
+            try {
+              parsedCfg = { ...initialConflict, ...(JSON.parse(conflictJsonText) as Partial<ConflictRulesConfig>) };
+            } catch {
+              // ignore parse errors while typing
+            }
+            return (
+              <>
+                <div className="row" style={{ gap: 18, flexWrap: 'wrap', marginBottom: 10 }}>
+                  <label className="row" style={{ cursor: 'pointer', gap: 6 }}>
+                    <input
+                      type="checkbox"
+                      checked={parsedCfg.noDuplicateServices}
+                      onChange={(e) => updateConflictField('noDuplicateServices', e.target.checked)}
+                    />
+                    <span>Disallow duplicate services in the same release</span>
+                  </label>
+                  <label className="row" style={{ cursor: 'pointer', gap: 6 }}>
+                    <input
+                      type="checkbox"
+                      checked={parsedCfg.noVersionDowngrade}
+                      onChange={(e) => updateConflictField('noVersionDowngrade', e.target.checked)}
+                    />
+                    <span>Block version lower than active online version</span>
+                  </label>
+                  <label className="row" style={{ cursor: 'pointer', gap: 6 }}>
+                    <input
+                      type="checkbox"
+                      checked={parsedCfg.blockOnEarlierPendingRelease}
+                      onChange={(e) => updateConflictField('blockOnEarlierPendingRelease', e.target.checked)}
+                    />
+                    <span>Block if an earlier pending release deploys the same service</span>
+                  </label>
+                </div>
+                <div className="field">
+                  <label>Rule Config (JSON — editable script configuration)</label>
+                  <textarea
+                    className="textarea mono"
+                    rows={6}
+                    value={conflictJsonText}
+                    onChange={(e) => setConflictJsonText(e.target.value)}
+                  />
+                </div>
+                <div style={{ marginTop: 10 }}>
+                  <button type="button" className="btn btn-primary btn-sm" onClick={handleSaveConflictRules}>
+                    Save Conflict Rules
+                  </button>
+                </div>
+              </>
+            );
+          })()}
         </div>
       )}
 

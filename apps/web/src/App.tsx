@@ -78,13 +78,43 @@ interface ReleaseItem {
   envKey: string;
   title: string;
   description: string;
+  ccTo?: string;
   statusKey: string;
   reporterEmail: string;
   reporterName?: string;
   assigneeEmail: string | null;
   assigneeName?: string | null;
-  items: Array<{ id: string; serviceId: string; serviceSlug: string; targetVersion: string; previousVersion: string }>;
+  items: Array<{
+    id: string;
+    serviceId: string;
+    serviceSlug: string;
+    targetVersion: string;
+    previousVersion: string;
+    stagingPrevVersion?: string;
+    prodPrevVersion?: string;
+  }>;
   deployments: Array<{ id: string; serviceId: string; envKey: string; version: string; status: string; snapshotR2Key: string | null; logR2Key: string | null }>;
+  conflictCheck?: {
+    passed: boolean;
+    issues: Array<{
+      rule: string;
+      severity: string;
+      serviceId: string;
+      serviceSlug: string;
+      message: string;
+      blockingReleaseKey?: string;
+    }>;
+    checkedAt: number;
+  };
+  history?: Array<{
+    id: string;
+    action: string;
+    actorEmail: string;
+    actorName: string;
+    before: Record<string, unknown> | null;
+    after: Record<string, unknown> | null;
+    createdAt: number;
+  }>;
   availableTransitions: Array<{
     transitionKey: string;
     name: string;
@@ -184,7 +214,11 @@ export function App() {
   const [newSvc, setNewSvc] = useState({ systemId: 'sys-payments', slug: '', name: '', repoProvider: 'github', repoRef: '' });
   const [tagsView, setTagsView] = useState<{ slug: string; tags: Array<{ name: string; commitSha: string }> } | null>(null);
 
-  const [newRel, setNewRel] = useState({ systemId: 'sys-payments', title: '', description: '' });
+  const [newRel, setNewRel] = useState({ systemId: 'sys-payments', title: '', description: '', ccTo: '' });
+  const [selectedActionKey, setSelectedActionKey] = useState('');
+  const [releaseDetailTab, setReleaseDetailTab] = useState<'details' | 'history'>('details');
+  const [editingCcTo, setEditingCcTo] = useState(false);
+  const [ccToDraft, setCcToDraft] = useState('');
   const [serviceSlots, setServiceSlots] = useState<Array<{ serviceId: string; targetVersion: string }>>([
     { serviceId: '', targetVersion: '' },
     { serviceId: '', targetVersion: '' },
@@ -445,10 +479,11 @@ export function App() {
           envKey: 'prod',
           title: newRel.title.trim(),
           description: newRel.description,
+          ccTo: newRel.ccTo.trim(),
           services: selectedServices,
         }),
       });
-      setNewRel({ ...newRel, title: '', description: '' });
+      setNewRel({ ...newRel, title: '', description: '', ccTo: '' });
       setServiceSlots(Array.from({ length: 6 }, () => ({ serviceId: '', targetVersion: '' })));
       await refreshAll();
       navigate({ page: 'release-detail', key: created.releaseKey });
@@ -464,10 +499,42 @@ export function App() {
         method: 'POST',
         body: JSON.stringify({ transitionKey }),
       });
+      setSelectedActionKey('');
       await refreshAll();
       notify(`Executed transition: ${transitionKey}`);
     } catch (err) {
       notify(err instanceof Error ? err.message : 'Transition denied', true);
+    }
+  }
+
+  async function handleRunConflictCheck(releaseId: string) {
+    try {
+      const res = await apiRequest<{ passed: boolean; issues: Array<{ message: string }> }>(
+        `/api/releases/${releaseId}/conflict-check`,
+        { method: 'POST' },
+      );
+      await refreshAll();
+      if (res.passed) {
+        notify('Conflict check passed');
+      } else {
+        notify(`Conflict check found ${res.issues.length} issue(s)`, true);
+      }
+    } catch (err) {
+      notify(err instanceof Error ? err.message : 'Failed to run conflict check', true);
+    }
+  }
+
+  async function handleSaveCcTo(releaseId: string) {
+    try {
+      await apiRequest(`/api/releases/${releaseId}`, {
+        method: 'PATCH',
+        body: JSON.stringify({ ccTo: ccToDraft.trim() }),
+      });
+      setEditingCcTo(false);
+      await refreshAll();
+      notify('Updated CC To recipients');
+    } catch (err) {
+      notify(err instanceof Error ? err.message : 'Failed to update CC To', true);
     }
   }
 
@@ -1084,6 +1151,16 @@ export function App() {
                     </div>
 
                     <div className="field" style={{ marginTop: 16 }}>
+                      <label>CC To (optional)</label>
+                      <input
+                        className="input"
+                        placeholder="Comma-separated emails or usernames for future notifications, e.g. qa@fluxa.dev, lead@fluxa.dev"
+                        value={newRel.ccTo}
+                        onChange={(e) => setNewRel({ ...newRel, ccTo: e.target.value })}
+                      />
+                    </div>
+
+                    <div className="field" style={{ marginTop: 16 }}>
                       <label>Change Details</label>
                       <textarea
                         className="textarea"
@@ -1105,24 +1182,107 @@ export function App() {
             }
 
             if (releaseView === 'detail' && selectedRelease) {
+              const selectableTransitions = selectedRelease.availableTransitions;
+              const activeTransitionKey =
+                selectableTransitions.some((t) => t.transitionKey === selectedActionKey)
+                  ? selectedActionKey
+                  : (selectableTransitions.find((t) => t.allowed)?.transitionKey ?? selectableTransitions[0]?.transitionKey ?? '');
+              const activeTransition = selectableTransitions.find((t) => t.transitionKey === activeTransitionKey) ?? null;
+
               return (
                 <>
-                  <div className="row" style={{ justifyContent: 'space-between' }}>
-                    <button type="button" className="btn btn-sm" onClick={() => navigate({ page: 'releases' })}>
-                      ← Back to Releases
-                    </button>
+                  <div className="row" style={{ justifyContent: 'space-between', flexWrap: 'wrap', gap: 10 }}>
                     <div className="row">
+                      <button type="button" className="btn btn-sm" onClick={() => navigate({ page: 'releases' })}>
+                        ← Back to Releases
+                      </button>
                       <span className="mono" style={{ fontWeight: 700, color: 'var(--primary)' }}>{selectedRelease.releaseKey}</span>
                       <span className={statusBadgeClass(selectedRelease.statusKey)}>{selectedRelease.statusKey}</span>
                       <button type="button" className="btn btn-sm" onClick={copyCurrentUrl}>Copy Link</button>
                     </div>
+                    <div className="row" style={{ gap: 8 }}>
+                      <select
+                        className="select"
+                        style={{ width: 'auto', minWidth: 230 }}
+                        value={activeTransitionKey}
+                        onChange={(e) => setSelectedActionKey(e.target.value)}
+                        aria-label="Workflow Actions"
+                      >
+                        {selectableTransitions.length === 0 && (
+                          <option value="">No available actions</option>
+                        )}
+                        {selectableTransitions.map((tr) => (
+                          <option key={tr.transitionKey} value={tr.transitionKey} disabled={!tr.allowed}>
+                            {tr.name} → {tr.toStatusKey}{!tr.allowed && tr.reason ? ` (${tr.reason})` : ''}
+                          </option>
+                        ))}
+                      </select>
+                      <button
+                        type="button"
+                        className={`btn btn-sm ${activeTransition && (activeTransition.transitionKey === 'rollback' || activeTransition.transitionKey.includes('reject')) ? 'btn-danger' : 'btn-primary'}`}
+                        disabled={!activeTransition || !activeTransition.allowed}
+                        title={activeTransition?.reason ?? undefined}
+                        onClick={() => activeTransition && handleTransition(selectedRelease.id, activeTransition.transitionKey)}
+                      >
+                        Execute Action
+                      </button>
+                    </div>
                   </div>
 
-                  <div className="detail-layout">
+                  {selectedRelease.conflictCheck && !selectedRelease.conflictCheck.passed && (
+                    <div className="alert alert-error" style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'flex-start', gap: 12 }}>
+                      <div>
+                        <strong>Conflict Detection Failed ({selectedRelease.conflictCheck.issues.length})</strong>
+                        <ul style={{ margin: '6px 0 0', paddingLeft: 18 }}>
+                          {selectedRelease.conflictCheck.issues.map((issue, i) => (
+                            <li key={i}>{issue.message}</li>
+                          ))}
+                        </ul>
+                      </div>
+                      <button type="button" className="btn btn-sm" onClick={() => handleRunConflictCheck(selectedRelease.id)}>
+                        Re-run Check
+                      </button>
+                    </div>
+                  )}
+
+                  {selectedRelease.conflictCheck && selectedRelease.conflictCheck.passed && (
+                    <div className="row" style={{ justifyContent: 'space-between', padding: '8px 14px', borderRadius: 8, background: 'var(--bg-subtle, #f0fdf4)', border: '1px solid #bbf7d0' }}>
+                      <span style={{ color: '#166534', fontSize: 13 }}>
+                        ✓ Conflict check passed — no duplicate services, no version downgrades, no earlier blocking releases.
+                      </span>
+                      <button type="button" className="btn btn-sm" onClick={() => handleRunConflictCheck(selectedRelease.id)}>
+                        Re-run Check
+                      </button>
+                    </div>
+                  )}
+
+                  <div className="card">
+                    <h2 style={{ margin: '0 0 8px', fontSize: 22 }}>{selectedRelease.title}</h2>
+                    <div className="row" style={{ gap: 8, borderBottom: '1px solid var(--border)', paddingBottom: 0, marginTop: 12 }}>
+                      <button
+                        type="button"
+                        className={`btn btn-sm ${releaseDetailTab === 'details' ? 'btn-primary' : ''}`}
+                        style={{ borderBottomLeftRadius: 0, borderBottomRightRadius: 0 }}
+                        onClick={() => setReleaseDetailTab('details')}
+                      >
+                        Details
+                      </button>
+                      <button
+                        type="button"
+                        className={`btn btn-sm ${releaseDetailTab === 'history' ? 'btn-primary' : ''}`}
+                        style={{ borderBottomLeftRadius: 0, borderBottomRightRadius: 0 }}
+                        onClick={() => setReleaseDetailTab('history')}
+                      >
+                        Activity Log ({selectedRelease.history?.length ?? 0})
+                      </button>
+                    </div>
+                  </div>
+
+                  {releaseDetailTab === 'details' ? (
                     <div style={{ display: 'flex', flexDirection: 'column', gap: 16 }}>
                       <div className="card">
-                        <h2 style={{ margin: '0 0 8px', fontSize: 22 }}>{selectedRelease.title}</h2>
-                        <p className="muted" style={{ margin: 0, fontSize: 14, lineHeight: 1.6 }}>
+                        <h3 className="card-title" style={{ marginBottom: 8 }}>Change Details</h3>
+                        <p className="muted" style={{ margin: 0, fontSize: 14, lineHeight: 1.6, whiteSpace: 'pre-wrap' }}>
                           {selectedRelease.description || 'No description provided.'}
                         </p>
                       </div>
@@ -1134,20 +1294,86 @@ export function App() {
                             <thead>
                               <tr>
                                 <th>Service</th>
-                                <th>Previous Version</th>
-                                <th>Target Version</th>
+                                <th>Staging</th>
+                                <th>Production</th>
                               </tr>
                             </thead>
                             <tbody>
-                              {selectedRelease.items.map((item) => (
-                                <tr key={item.id}>
-                                  <td className="mono"><strong>{item.serviceSlug}</strong></td>
-                                  <td className="mono muted">{item.previousVersion || '—'}</td>
-                                  <td className="mono"><span className="badge badge-primary">{item.targetVersion}</span></td>
-                                </tr>
-                              ))}
+                              {selectedRelease.items.map((item) => {
+                                const stagingPrev = item.stagingPrevVersion || item.previousVersion || '—';
+                                const prodPrev = item.prodPrevVersion || item.previousVersion || '—';
+                                return (
+                                  <tr key={item.id}>
+                                    <td className="mono"><strong>{item.serviceSlug}</strong></td>
+                                    <td className="mono">
+                                      <span className="muted">{stagingPrev}</span>
+                                      <span className="muted" style={{ margin: '0 6px' }}>→</span>
+                                      <span className="badge badge-primary">{item.targetVersion}</span>
+                                    </td>
+                                    <td className="mono">
+                                      <span className="muted">{prodPrev}</span>
+                                      <span className="muted" style={{ margin: '0 6px' }}>→</span>
+                                      <span className="badge badge-primary">{item.targetVersion}</span>
+                                    </td>
+                                  </tr>
+                                );
+                              })}
                             </tbody>
                           </table>
+                        </div>
+                      </div>
+
+                      <div className="card">
+                        <h3 className="card-title" style={{ marginBottom: 8 }}>Details</h3>
+                        <div className="detail-meta-row">
+                          <span className="muted">System</span>
+                          <strong>{selectedRelease.systemName}</strong>
+                        </div>
+                        <div className="detail-meta-row">
+                          <span className="muted">Workflow</span>
+                          <span>{selectedRelease.workflowName}</span>
+                        </div>
+                        <div className="detail-meta-row">
+                          <span className="muted">Reporter</span>
+                          <span>{selectedRelease.reporterName ?? selectedRelease.reporterEmail}</span>
+                        </div>
+                        <div className="detail-meta-row">
+                          <span className="muted">Assignee</span>
+                          <span>{selectedRelease.assigneeName ?? selectedRelease.assigneeEmail ?? '—'}</span>
+                        </div>
+                        <div className="detail-meta-row" style={{ alignItems: 'center' }}>
+                          <span className="muted">CC To</span>
+                          {editingCcTo ? (
+                            <div className="row" style={{ gap: 8 }}>
+                              <input
+                                className="input"
+                                style={{ minWidth: 260 }}
+                                placeholder="e.g. qa@fluxa.dev, lead@fluxa.dev"
+                                value={ccToDraft}
+                                onChange={(e) => setCcToDraft(e.target.value)}
+                              />
+                              <button type="button" className="btn btn-primary btn-sm" onClick={() => handleSaveCcTo(selectedRelease.id)}>
+                                Save
+                              </button>
+                              <button type="button" className="btn btn-sm" onClick={() => setEditingCcTo(false)}>
+                                Cancel
+                              </button>
+                            </div>
+                          ) : (
+                            <div className="row" style={{ gap: 8 }}>
+                              <span>{selectedRelease.ccTo || '—'}</span>
+                              <button
+                                type="button"
+                                className="btn btn-sm"
+                                onClick={() => {
+                                  setCcToDraft(selectedRelease.ccTo ?? '');
+                                  setEditingCcTo(true);
+                                }}
+                              >
+                                Edit
+                              </button>
+                            </div>
+                          )}
                         </div>
                       </div>
 
@@ -1188,60 +1414,41 @@ export function App() {
                         )}
                       </div>
                     </div>
-
-                    <div style={{ display: 'flex', flexDirection: 'column', gap: 16 }}>
-                      <div className="card">
-                        <h3 className="card-title" style={{ marginBottom: 10 }}>Workflow Actions</h3>
-                        <div style={{ display: 'flex', flexDirection: 'column', gap: 8 }}>
-                          {selectedRelease.availableTransitions.map((tr) => (
-                            <button
-                              key={tr.transitionKey}
-                              type="button"
-                              className={`btn ${tr.transitionKey === 'rollback' || tr.transitionKey.includes('reject') ? 'btn-danger' : tr.allowed ? 'btn-primary' : ''}`}
-                              disabled={!tr.allowed}
-                              title={tr.reason ?? `Move to ${tr.toStatusKey}`}
-                              onClick={() => handleTransition(selectedRelease.id, tr.transitionKey)}
-                              style={{ justifyContent: 'space-between' }}
-                            >
-                              <span>{tr.name}</span>
-                              <span className="mono" style={{ fontSize: 11, opacity: 0.8 }}>→ {tr.toStatusKey}</span>
-                            </button>
-                          ))}
+                  ) : (
+                    <div className="card">
+                      <h3 className="card-title" style={{ marginBottom: 12 }}>Activity Log</h3>
+                      {!selectedRelease.history || selectedRelease.history.length === 0 ? (
+                        <div className="muted">No activity recorded yet.</div>
+                      ) : (
+                        <div className="table-wrap">
+                          <table>
+                            <thead>
+                              <tr>
+                                <th>Time</th>
+                                <th>Actor</th>
+                                <th>Action</th>
+                                <th>Details</th>
+                              </tr>
+                            </thead>
+                            <tbody>
+                              {selectedRelease.history.map((entry) => (
+                                <tr key={entry.id}>
+                                  <td className="mono" style={{ whiteSpace: 'nowrap' }}>
+                                    {new Date(entry.createdAt).toLocaleString()}
+                                  </td>
+                                  <td><strong>{entry.actorName || entry.actorEmail}</strong></td>
+                                  <td><span className="badge mono">{entry.action}</span></td>
+                                  <td className="mono muted" style={{ fontSize: 12, maxWidth: 480, wordBreak: 'break-word' }}>
+                                    {entry.after ? JSON.stringify(entry.after) : '—'}
+                                  </td>
+                                </tr>
+                              ))}
+                            </tbody>
+                          </table>
                         </div>
-                        {selectedRelease.availableTransitions.some((t) => !t.allowed) && (
-                          <div className="muted" style={{ marginTop: 10 }}>
-                            {selectedRelease.availableTransitions.filter((t) => !t.allowed).map((t) => (
-                              <div key={t.transitionKey}>• {t.name}: {t.reason}</div>
-                            ))}
-                          </div>
-                        )}
-                      </div>
-
-                      <div className="card">
-                        <h3 className="card-title" style={{ marginBottom: 8 }}>Details</h3>
-                        <div className="detail-meta-row">
-                          <span className="muted">System</span>
-                          <strong>{selectedRelease.systemName}</strong>
-                        </div>
-                        <div className="detail-meta-row">
-                          <span className="muted">Environment</span>
-                          <span className="badge">{selectedRelease.envKey}</span>
-                        </div>
-                        <div className="detail-meta-row">
-                          <span className="muted">Workflow</span>
-                          <span>{selectedRelease.workflowName}</span>
-                        </div>
-                        <div className="detail-meta-row">
-                          <span className="muted">Reporter</span>
-                          <span>{selectedRelease.reporterName ?? selectedRelease.reporterEmail}</span>
-                        </div>
-                        <div className="detail-meta-row">
-                          <span className="muted">Assignee</span>
-                          <span>{selectedRelease.assigneeName ?? selectedRelease.assigneeEmail ?? '—'}</span>
-                        </div>
-                      </div>
+                      )}
                     </div>
-                  </div>
+                  )}
 
                   {artifactView && (
                     <div className="modal-backdrop" onClick={() => setArtifactView(null)}>
@@ -1271,6 +1478,7 @@ export function App() {
                     >
                       <option value="all">All Statuses</option>
                       <option value="draft">draft</option>
+                      <option value="conflict_check">conflict_check</option>
                       <option value="staging_deploying">staging_deploying</option>
                       <option value="qa_review">qa_review</option>
                       <option value="pending_approval">pending_approval</option>

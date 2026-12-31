@@ -117,7 +117,7 @@ describe('fluxa-api end-to-end IDP flows', () => {
     });
     expect(qaCreate.status).toBe(403);
 
-    // Dev creates release
+    // Dev creates release with ccTo
     const createRes = await app.request('/api/releases', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${devToken}` },
@@ -127,12 +127,31 @@ describe('fluxa-api end-to-end IDP flows', () => {
         envKey: 'prod',
         title: 'Checkout v1.4.0 rollout',
         description: 'End-to-end test release',
-        services: [{ serviceId: 'svc-checkout-api', targetVersion: 'v1.4.0' }],
+        ccTo: 'qa@fluxa.dev, lead@fluxa.dev',
+        services: [{ serviceId: 'svc-ledger-worker', targetVersion: 'v2.0.0' }],
       }),
     });
     expect(createRes.status).toBe(201);
-    const created = (await createRes.json()) as { id: string; statusKey: string };
+    const created = (await createRes.json()) as {
+      id: string;
+      statusKey: string;
+      ccTo: string;
+      items: Array<{ stagingPrevVersion: string; prodPrevVersion: string }>;
+      history: Array<{ action: string }>;
+    };
     expect(created.statusKey).toBe('draft');
+    expect(created.ccTo).toBe('qa@fluxa.dev, lead@fluxa.dev');
+    expect(created.items[0]).toHaveProperty('stagingPrevVersion');
+    expect(created.items[0]).toHaveProperty('prodPrevVersion');
+    expect(created.history.some((h) => h.action === 'release:create')).toBe(true);
+
+    // Dev runs conflict check before staging deploy
+    const conflictStep = await app.request(`/api/releases/${created.id}/transition`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${devToken}` },
+      body: JSON.stringify({ transitionKey: 'run_conflict_check' }),
+    });
+    expect(conflictStep.status).toBe(200);
 
     // Dev deploys to staging
     const stagingRes = await app.request(`/api/releases/${created.id}/transition`, {
@@ -215,9 +234,103 @@ describe('fluxa-api end-to-end IDP flows', () => {
     expect(stats7.releaseStats.length).toBe(7);
     expect(stats30.releaseStats.length).toBe(30);
 
+    // Verify release history endpoint includes creation & transitions
+    const histRes = await app.request(`/api/releases/${created.id}/history`);
+    expect(histRes.status).toBe(200);
+    const histData = (await histRes.json()) as { history: Array<{ action: string; actorName: string }> };
+    expect(histData.history.length).toBeGreaterThanOrEqual(4);
+    expect(histData.history.some((h) => h.action === 'release:create')).toBe(true);
+
     // Verify audit trail recorded
     const auditRes = await app.request('/api/audit-logs');
     const auditData = (await auditRes.json()) as { auditLogs: Array<{ action: string }> };
     expect(auditData.auditLogs.some((l) => l.action === 'deploy:rollback')).toBe(true);
+  });
+
+  it('enforces conflict detection rules (duplicate service, version downgrade, earlier pending release) and editable ccTo', async () => {
+    const app = createApp();
+    const devToken = await demoLogin(app, 'dev@fluxa.dev');
+
+    // 1. Duplicate service rejected on create
+    const dupRes = await app.request('/api/releases', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${devToken}` },
+      body: JSON.stringify({
+        systemId: 'sys-payments',
+        workflowId: 'wf-golden-path',
+        envKey: 'prod',
+        title: 'Duplicate service test',
+        description: '',
+        services: [
+          { serviceId: 'svc-ledger-worker', targetVersion: 'v3.0.0' },
+          { serviceId: 'svc-ledger-worker', targetVersion: 'v3.0.1' },
+        ],
+      }),
+    });
+    expect(dupRes.status).toBe(409);
+
+    // 2. Version downgrade flagged and blocks staging deploy
+    const lowVer = await app.request('/api/releases', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${devToken}` },
+      body: JSON.stringify({
+        systemId: 'sys-payments',
+        workflowId: 'wf-golden-path',
+        envKey: 'prod',
+        title: 'Downgrade test',
+        description: '',
+        ccTo: 'ops@fluxa.dev',
+        services: [{ serviceId: 'svc-ledger-worker', targetVersion: 'v0.0.1' }],
+      }),
+    });
+    expect(lowVer.status).toBe(201);
+    const lowRel = (await lowVer.json()) as { id: string; conflictCheck: { passed: boolean; issues: Array<{ rule: string }> } };
+    expect(lowRel.conflictCheck.passed).toBe(false);
+    expect(lowRel.conflictCheck.issues.some((i) => i.rule === 'version_downgrade')).toBe(true);
+
+    // Run conflict check transition -> conflict_check
+    const toCheck = await app.request(`/api/releases/${lowRel.id}/transition`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${devToken}` },
+      body: JSON.stringify({ transitionKey: 'run_conflict_check' }),
+    });
+    expect(toCheck.status).toBe(200);
+
+    // Staging deploy blocked with 409
+    const blocked = await app.request(`/api/releases/${lowRel.id}/transition`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${devToken}` },
+      body: JSON.stringify({ transitionKey: 'deploy_staging' }),
+    });
+    expect(blocked.status).toBe(409);
+
+    // Update ccTo via PATCH and confirm recorded in history
+    const patchRes = await app.request(`/api/releases/${lowRel.id}`, {
+      method: 'PATCH',
+      headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${devToken}` },
+      body: JSON.stringify({ ccTo: 'ops@fluxa.dev, qa@fluxa.dev' }),
+    });
+    expect(patchRes.status).toBe(200);
+    const patched = (await patchRes.json()) as { ccTo: string; history: Array<{ action: string }> };
+    expect(patched.ccTo).toBe('ops@fluxa.dev, qa@fluxa.dev');
+    expect(patched.history.some((h) => h.action === 'release:update')).toBe(true);
+
+    // 3. Earlier pending release conflict on same service
+    const second = await app.request('/api/releases', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${devToken}` },
+      body: JSON.stringify({
+        systemId: 'sys-payments',
+        workflowId: 'wf-golden-path',
+        envKey: 'prod',
+        title: 'Later release same service',
+        description: '',
+        services: [{ serviceId: 'svc-ledger-worker', targetVersion: 'v9.9.9' }],
+      }),
+    });
+    expect(second.status).toBe(201);
+    const secondRel = (await second.json()) as { conflictCheck: { passed: boolean; issues: Array<{ rule: string }> } };
+    expect(secondRel.conflictCheck.passed).toBe(false);
+    expect(secondRel.conflictCheck.issues.some((i) => i.rule === 'earlier_pending_release')).toBe(true);
   });
 });

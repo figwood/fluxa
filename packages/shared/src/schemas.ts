@@ -161,6 +161,7 @@ export const createReleaseSchema = z.object({
   envKey: environmentKeySchema,
   title: z.string().min(1).max(200),
   description: z.string().max(2000).default(''),
+  ccTo: z.string().max(500).default(''),
   services: z
     .array(
       z.object({
@@ -169,6 +170,12 @@ export const createReleaseSchema = z.object({
       }),
     )
     .min(1),
+});
+
+export const updateReleaseSchema = z.object({
+  title: z.string().min(1).max(200).optional(),
+  description: z.string().max(2000).optional(),
+  ccTo: z.string().max(500).optional(),
 });
 
 export const transitionReleaseSchema = z.object({

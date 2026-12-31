@@ -143,6 +143,7 @@ export const workflows = sqliteTable('workflows', {
   name: text('name').notNull(),
   description: text('description').notNull().default(''),
   startStatusKey: text('start_status_key').notNull(),
+  conflictRulesJson: text('conflict_rules_json').notNull().default('{}'),
   createdAt: integer('created_at', { mode: 'timestamp_ms' }).notNull(),
 });
 
@@ -198,6 +199,7 @@ export const releases = sqliteTable('releases', {
   envKey: text('env_key').notNull(),
   title: text('title').notNull(),
   description: text('description').notNull().default(''),
+  ccTo: text('cc_to').notNull().default(''),
   statusKey: text('status_key').notNull(),
   reporterEmail: text('reporter_email').notNull(),
   assigneeEmail: text('assignee_email'),

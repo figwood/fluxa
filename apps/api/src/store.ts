@@ -93,6 +93,7 @@ export interface StoredWorkflow {
   name: string;
   description: string;
   startStatusKey: string;
+  conflictRulesJson: string;
   createdAt: number;
 }
 
@@ -128,6 +129,7 @@ export interface StoredRelease {
   envKey: string;
   title: string;
   description: string;
+  ccTo: string;
   statusKey: string;
   reporterEmail: string;
   assigneeEmail: string | null;

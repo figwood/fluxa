@@ -102,6 +102,7 @@ CREATE TABLE IF NOT EXISTS workflows (
   name TEXT NOT NULL,
   description TEXT NOT NULL DEFAULT '',
   start_status_key TEXT NOT NULL,
+  conflict_rules_json TEXT NOT NULL DEFAULT '{}',
   created_at INTEGER NOT NULL
 );
 
@@ -139,6 +140,7 @@ CREATE TABLE IF NOT EXISTS releases (
   env_key TEXT NOT NULL,
   title TEXT NOT NULL,
   description TEXT NOT NULL DEFAULT '',
+  cc_to TEXT NOT NULL DEFAULT '',
   status_key TEXT NOT NULL,
   reporter_email TEXT NOT NULL,
   assignee_email TEXT,

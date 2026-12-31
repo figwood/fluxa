@@ -1627,16 +1627,20 @@ export function App() {
 
               return (
                 <>
-                  <div className="row" style={{ justifyContent: 'space-between', flexWrap: 'wrap', gap: 10 }}>
-                    <button type="button" className="btn btn-sm" onClick={() => navigate({ page: 'releases' })}>
-                      ← Back to Releases
-                    </button>
-                  </div>
-
                   <div className="detail-layout">
                     <div style={{ display: 'flex', flexDirection: 'column', gap: 16 }}>
                       <div className="card">
-                        <h2 style={{ margin: '0 0 8px', fontSize: 22 }}>{selectedRelease.title}</h2>
+                        <div className="row" style={{ justifyContent: 'space-between', alignItems: 'flex-start', gap: 12, marginBottom: 8 }}>
+                          <h2 style={{ margin: 0, fontSize: 22 }}>{selectedRelease.title}</h2>
+                          <button
+                            type="button"
+                            className="btn btn-sm"
+                            style={{ flexShrink: 0 }}
+                            onClick={() => navigate({ page: 'releases' })}
+                          >
+                            ← Back to Releases
+                          </button>
+                        </div>
                         <div className="row" style={{ gap: 8, borderBottom: '1px solid var(--border)', paddingBottom: 0, marginTop: 12 }}>
                           <button
                             type="button"

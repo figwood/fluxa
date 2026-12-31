@@ -1188,139 +1188,200 @@ export function App() {
                   ? selectedActionKey
                   : (selectableTransitions.find((t) => t.allowed)?.transitionKey ?? selectableTransitions[0]?.transitionKey ?? '');
               const activeTransition = selectableTransitions.find((t) => t.transitionKey === activeTransitionKey) ?? null;
+              const hasConflict = selectedRelease.statusKey === 'conflict' || (selectedRelease.conflictCheck && !selectedRelease.conflictCheck.passed);
 
               return (
                 <>
                   <div className="row" style={{ justifyContent: 'space-between', flexWrap: 'wrap', gap: 10 }}>
+                    <button type="button" className="btn btn-sm" onClick={() => navigate({ page: 'releases' })}>
+                      ← Back to Releases
+                    </button>
                     <div className="row">
-                      <button type="button" className="btn btn-sm" onClick={() => navigate({ page: 'releases' })}>
-                        ← Back to Releases
-                      </button>
                       <span className="mono" style={{ fontWeight: 700, color: 'var(--primary)' }}>{selectedRelease.releaseKey}</span>
                       <span className={statusBadgeClass(selectedRelease.statusKey)}>{selectedRelease.statusKey}</span>
                       <button type="button" className="btn btn-sm" onClick={copyCurrentUrl}>Copy Link</button>
                     </div>
-                    <div className="row" style={{ gap: 8 }}>
-                      <select
-                        className="select"
-                        style={{ width: 'auto', minWidth: 230 }}
-                        value={activeTransitionKey}
-                        onChange={(e) => setSelectedActionKey(e.target.value)}
-                        aria-label="Workflow Actions"
-                      >
-                        {selectableTransitions.length === 0 && (
-                          <option value="">No available actions</option>
-                        )}
-                        {selectableTransitions.map((tr) => (
-                          <option key={tr.transitionKey} value={tr.transitionKey} disabled={!tr.allowed}>
-                            {tr.name} → {tr.toStatusKey}{!tr.allowed && tr.reason ? ` (${tr.reason})` : ''}
-                          </option>
-                        ))}
-                      </select>
-                      <button
-                        type="button"
-                        className={`btn btn-sm ${activeTransition && (activeTransition.transitionKey === 'rollback' || activeTransition.transitionKey.includes('reject')) ? 'btn-danger' : 'btn-primary'}`}
-                        disabled={!activeTransition || !activeTransition.allowed}
-                        title={activeTransition?.reason ?? undefined}
-                        onClick={() => activeTransition && handleTransition(selectedRelease.id, activeTransition.transitionKey)}
-                      >
-                        Execute Action
-                      </button>
-                    </div>
                   </div>
 
-                  {selectedRelease.conflictCheck && !selectedRelease.conflictCheck.passed && (
-                    <div className="alert alert-error" style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'flex-start', gap: 12 }}>
-                      <div>
-                        <strong>Conflict Detection Failed ({selectedRelease.conflictCheck.issues.length})</strong>
-                        <ul style={{ margin: '6px 0 0', paddingLeft: 18 }}>
-                          {selectedRelease.conflictCheck.issues.map((issue, i) => (
-                            <li key={i}>{issue.message}</li>
-                          ))}
-                        </ul>
-                      </div>
-                      <button type="button" className="btn btn-sm" onClick={() => handleRunConflictCheck(selectedRelease.id)}>
-                        Re-run Check
-                      </button>
-                    </div>
-                  )}
-
-                  {selectedRelease.conflictCheck && selectedRelease.conflictCheck.passed && (
-                    <div className="row" style={{ justifyContent: 'space-between', padding: '8px 14px', borderRadius: 8, background: 'var(--bg-subtle, #f0fdf4)', border: '1px solid #bbf7d0' }}>
-                      <span style={{ color: '#166534', fontSize: 13 }}>
-                        ✓ Conflict check passed — no duplicate services, no version downgrades, no earlier blocking releases.
-                      </span>
-                      <button type="button" className="btn btn-sm" onClick={() => handleRunConflictCheck(selectedRelease.id)}>
-                        Re-run Check
-                      </button>
-                    </div>
-                  )}
-
-                  <div className="card">
-                    <h2 style={{ margin: '0 0 8px', fontSize: 22 }}>{selectedRelease.title}</h2>
-                    <div className="row" style={{ gap: 8, borderBottom: '1px solid var(--border)', paddingBottom: 0, marginTop: 12 }}>
-                      <button
-                        type="button"
-                        className={`btn btn-sm ${releaseDetailTab === 'details' ? 'btn-primary' : ''}`}
-                        style={{ borderBottomLeftRadius: 0, borderBottomRightRadius: 0 }}
-                        onClick={() => setReleaseDetailTab('details')}
-                      >
-                        Details
-                      </button>
-                      <button
-                        type="button"
-                        className={`btn btn-sm ${releaseDetailTab === 'history' ? 'btn-primary' : ''}`}
-                        style={{ borderBottomLeftRadius: 0, borderBottomRightRadius: 0 }}
-                        onClick={() => setReleaseDetailTab('history')}
-                      >
-                        Activity Log ({selectedRelease.history?.length ?? 0})
-                      </button>
-                    </div>
-                  </div>
-
-                  {releaseDetailTab === 'details' ? (
+                  <div className="detail-layout">
                     <div style={{ display: 'flex', flexDirection: 'column', gap: 16 }}>
                       <div className="card">
-                        <h3 className="card-title" style={{ marginBottom: 8 }}>Change Details</h3>
-                        <p className="muted" style={{ margin: 0, fontSize: 14, lineHeight: 1.6, whiteSpace: 'pre-wrap' }}>
-                          {selectedRelease.description || 'No description provided.'}
-                        </p>
+                        <h2 style={{ margin: '0 0 8px', fontSize: 22 }}>{selectedRelease.title}</h2>
+                        <div className="row" style={{ gap: 8, borderBottom: '1px solid var(--border)', paddingBottom: 0, marginTop: 12 }}>
+                          <button
+                            type="button"
+                            className={`btn btn-sm ${releaseDetailTab === 'details' ? 'btn-primary' : ''}`}
+                            style={{ borderBottomLeftRadius: 0, borderBottomRightRadius: 0 }}
+                            onClick={() => setReleaseDetailTab('details')}
+                          >
+                            Details
+                          </button>
+                          <button
+                            type="button"
+                            className={`btn btn-sm ${releaseDetailTab === 'history' ? 'btn-primary' : ''}`}
+                            style={{ borderBottomLeftRadius: 0, borderBottomRightRadius: 0 }}
+                            onClick={() => setReleaseDetailTab('history')}
+                          >
+                            Activity Log ({selectedRelease.history?.length ?? 0})
+                          </button>
+                        </div>
                       </div>
 
-                      <div className="card">
-                        <h3 className="card-title" style={{ marginBottom: 12 }}>Services &amp; Versions</h3>
-                        <div className="table-wrap">
-                          <table>
-                            <thead>
-                              <tr>
-                                <th>Service</th>
-                                <th>Staging</th>
-                                <th>Production</th>
-                              </tr>
-                            </thead>
-                            <tbody>
-                              {selectedRelease.items.map((item) => {
-                                const stagingPrev = item.stagingPrevVersion || item.previousVersion || '—';
-                                const prodPrev = item.prodPrevVersion || item.previousVersion || '—';
-                                return (
-                                  <tr key={item.id}>
-                                    <td className="mono"><strong>{item.serviceSlug}</strong></td>
-                                    <td className="mono">
-                                      <span className="muted">{stagingPrev}</span>
-                                      <span className="muted" style={{ margin: '0 6px' }}>→</span>
-                                      <span className="badge badge-primary">{item.targetVersion}</span>
-                                    </td>
-                                    <td className="mono">
-                                      <span className="muted">{prodPrev}</span>
-                                      <span className="muted" style={{ margin: '0 6px' }}>→</span>
-                                      <span className="badge badge-primary">{item.targetVersion}</span>
-                                    </td>
+                      {releaseDetailTab === 'details' ? (
+                        <>
+                          <div className="card">
+                            <h3 className="card-title" style={{ marginBottom: 8 }}>Change Details</h3>
+                            <p className="muted" style={{ margin: 0, fontSize: 14, lineHeight: 1.6, whiteSpace: 'pre-wrap' }}>
+                              {selectedRelease.description || 'No description provided.'}
+                            </p>
+                          </div>
+
+                          <div className="card">
+                            <h3 className="card-title" style={{ marginBottom: 12 }}>Services &amp; Versions</h3>
+                            <div className="table-wrap">
+                              <table>
+                                <thead>
+                                  <tr>
+                                    <th>Service</th>
+                                    <th>Staging</th>
+                                    <th>Production</th>
                                   </tr>
-                                );
-                              })}
-                            </tbody>
-                          </table>
+                                </thead>
+                                <tbody>
+                                  {selectedRelease.items.map((item) => {
+                                    const stagingPrev = item.stagingPrevVersion || item.previousVersion || '—';
+                                    const prodPrev = item.prodPrevVersion || item.previousVersion || '—';
+                                    return (
+                                      <tr key={item.id}>
+                                        <td className="mono"><strong>{item.serviceSlug}</strong></td>
+                                        <td className="mono">
+                                          <span className="muted">{stagingPrev}</span>
+                                          <span className="muted" style={{ margin: '0 6px' }}>→</span>
+                                          <span className="badge badge-primary">{item.targetVersion}</span>
+                                        </td>
+                                        <td className="mono">
+                                          <span className="muted">{prodPrev}</span>
+                                          <span className="muted" style={{ margin: '0 6px' }}>→</span>
+                                          <span className="badge badge-primary">{item.targetVersion}</span>
+                                        </td>
+                                      </tr>
+                                    );
+                                  })}
+                                </tbody>
+                              </table>
+                            </div>
+                          </div>
+
+                          <div className="card">
+                            <h3 className="card-title" style={{ marginBottom: 12 }}>Deployment Runs</h3>
+                            {selectedRelease.deployments.length === 0 ? (
+                              <div className="muted">No deployments triggered yet.</div>
+                            ) : (
+                              <div className="table-wrap">
+                                <table>
+                                  <thead>
+                                    <tr>
+                                      <th>Run ID</th>
+                                      <th>Env</th>
+                                      <th>Version</th>
+                                      <th>Status</th>
+                                      <th>Artifacts</th>
+                                    </tr>
+                                  </thead>
+                                  <tbody>
+                                    {selectedRelease.deployments.map((d) => (
+                                      <tr key={d.id}>
+                                        <td className="mono">{d.id.slice(0, 8)}</td>
+                                        <td><span className="badge">{d.envKey}</span></td>
+                                        <td className="mono">{d.version}</td>
+                                        <td><span className={statusBadgeClass(d.status)}>{d.status}</span></td>
+                                        <td>
+                                          <div className="row">
+                                            <button type="button" className="btn btn-sm" onClick={() => handleViewDeploymentArtifact(d.id, 'logs')}>Logs</button>
+                                            <button type="button" className="btn btn-sm" onClick={() => handleViewDeploymentArtifact(d.id, 'snapshot')}>Snapshot</button>
+                                          </div>
+                                        </td>
+                                      </tr>
+                                    ))}
+                                  </tbody>
+                                </table>
+                              </div>
+                            )}
+                          </div>
+                        </>
+                      ) : (
+                        <div className="card">
+                          <h3 className="card-title" style={{ marginBottom: 12 }}>Activity Log</h3>
+                          {!selectedRelease.history || selectedRelease.history.length === 0 ? (
+                            <div className="muted">No activity recorded yet.</div>
+                          ) : (
+                            <div className="table-wrap">
+                              <table>
+                                <thead>
+                                  <tr>
+                                    <th>Time</th>
+                                    <th>Actor</th>
+                                    <th>Action</th>
+                                    <th>Details</th>
+                                  </tr>
+                                </thead>
+                                <tbody>
+                                  {selectedRelease.history.map((entry) => (
+                                    <tr key={entry.id}>
+                                      <td className="mono" style={{ whiteSpace: 'nowrap' }}>
+                                        {new Date(entry.createdAt).toLocaleString()}
+                                      </td>
+                                      <td><strong>{entry.actorName || entry.actorEmail}</strong></td>
+                                      <td><span className="badge mono">{entry.action}</span></td>
+                                      <td className="mono muted" style={{ fontSize: 12, maxWidth: 480, wordBreak: 'break-word' }}>
+                                        {entry.after ? JSON.stringify(entry.after) : '—'}
+                                      </td>
+                                    </tr>
+                                  ))}
+                                </tbody>
+                              </table>
+                            </div>
+                          )}
                         </div>
+                      )}
+                    </div>
+
+                    <div style={{ display: 'flex', flexDirection: 'column', gap: 16 }}>
+                      <div className="card">
+                        <h3 className="card-title" style={{ marginBottom: 10 }}>Workflow Actions</h3>
+                        <div style={{ display: 'flex', flexDirection: 'column', gap: 8 }}>
+                          <select
+                            className="select"
+                            value={activeTransitionKey}
+                            onChange={(e) => setSelectedActionKey(e.target.value)}
+                            aria-label="Workflow Actions"
+                          >
+                            {selectableTransitions.length === 0 && (
+                              <option value="">No available actions</option>
+                            )}
+                            {selectableTransitions.map((tr) => (
+                              <option key={tr.transitionKey} value={tr.transitionKey} disabled={!tr.allowed}>
+                                {tr.name} → {tr.toStatusKey}{!tr.allowed && tr.reason ? ` (${tr.reason})` : ''}
+                              </option>
+                            ))}
+                          </select>
+                          <button
+                            type="button"
+                            className={`btn ${activeTransition && (activeTransition.transitionKey === 'rollback' || activeTransition.transitionKey.includes('reject')) ? 'btn-danger' : 'btn-primary'}`}
+                            disabled={!activeTransition || !activeTransition.allowed}
+                            title={activeTransition?.reason ?? undefined}
+                            onClick={() => activeTransition && handleTransition(selectedRelease.id, activeTransition.transitionKey)}
+                          >
+                            Execute Action
+                          </button>
+                        </div>
+                        {selectableTransitions.some((t) => !t.allowed) && (
+                          <div className="muted" style={{ marginTop: 10, fontSize: 12 }}>
+                            {selectableTransitions.filter((t) => !t.allowed).map((t) => (
+                              <div key={t.transitionKey}>• {t.name}: {t.reason}</div>
+                            ))}
+                          </div>
+                        )}
                       </div>
 
                       <div className="card">
@@ -1344,20 +1405,21 @@ export function App() {
                         <div className="detail-meta-row" style={{ alignItems: 'center' }}>
                           <span className="muted">CC To</span>
                           {editingCcTo ? (
-                            <div className="row" style={{ gap: 8 }}>
+                            <div style={{ display: 'flex', flexDirection: 'column', gap: 6, flex: 1, marginLeft: 10 }}>
                               <input
                                 className="input"
-                                style={{ minWidth: 260 }}
                                 placeholder="e.g. qa@fluxa.dev, lead@fluxa.dev"
                                 value={ccToDraft}
                                 onChange={(e) => setCcToDraft(e.target.value)}
                               />
-                              <button type="button" className="btn btn-primary btn-sm" onClick={() => handleSaveCcTo(selectedRelease.id)}>
-                                Save
-                              </button>
-                              <button type="button" className="btn btn-sm" onClick={() => setEditingCcTo(false)}>
-                                Cancel
-                              </button>
+                              <div className="row" style={{ gap: 6 }}>
+                                <button type="button" className="btn btn-primary btn-sm" onClick={() => handleSaveCcTo(selectedRelease.id)}>
+                                  Save
+                                </button>
+                                <button type="button" className="btn btn-sm" onClick={() => setEditingCcTo(false)}>
+                                  Cancel
+                                </button>
+                              </div>
                             </div>
                           ) : (
                             <div className="row" style={{ gap: 8 }}>
@@ -1375,80 +1437,52 @@ export function App() {
                             </div>
                           )}
                         </div>
-                      </div>
 
-                      <div className="card">
-                        <h3 className="card-title" style={{ marginBottom: 12 }}>Deployment Runs</h3>
-                        {selectedRelease.deployments.length === 0 ? (
-                          <div className="muted">No deployments triggered yet.</div>
-                        ) : (
-                          <div className="table-wrap">
-                            <table>
-                              <thead>
-                                <tr>
-                                  <th>Run ID</th>
-                                  <th>Env</th>
-                                  <th>Version</th>
-                                  <th>Status</th>
-                                  <th>Artifacts</th>
-                                </tr>
-                              </thead>
-                              <tbody>
-                                {selectedRelease.deployments.map((d) => (
-                                  <tr key={d.id}>
-                                    <td className="mono">{d.id.slice(0, 8)}</td>
-                                    <td><span className="badge">{d.envKey}</span></td>
-                                    <td className="mono">{d.version}</td>
-                                    <td><span className={statusBadgeClass(d.status)}>{d.status}</span></td>
-                                    <td>
-                                      <div className="row">
-                                        <button type="button" className="btn btn-sm" onClick={() => handleViewDeploymentArtifact(d.id, 'logs')}>Logs</button>
-                                        <button type="button" className="btn btn-sm" onClick={() => handleViewDeploymentArtifact(d.id, 'snapshot')}>Snapshot</button>
-                                      </div>
-                                    </td>
-                                  </tr>
+                        {selectedRelease.conflictCheck && (
+                          <div
+                            style={{
+                              marginTop: 12,
+                              padding: 10,
+                              borderRadius: 8,
+                              background: hasConflict ? '#fef2f2' : '#f0fdf4',
+                              border: `1px solid ${hasConflict ? '#fecaca' : '#bbf7d0'}`,
+                              fontSize: 12,
+                            }}
+                          >
+                            <div className="row" style={{ justifyContent: 'space-between', alignItems: 'center', marginBottom: hasConflict ? 6 : 0 }}>
+                              <strong style={{ color: hasConflict ? '#991b1b' : '#166534' }}>
+                                {selectedRelease.statusKey === 'conflict'
+                                  ? `Conflict (${selectedRelease.conflictCheck.issues.length})`
+                                  : hasConflict
+                                    ? `Conflict Check Warnings (${selectedRelease.conflictCheck.issues.length})`
+                                    : 'Conflict Check: Passed'}
+                              </strong>
+                              <button
+                                type="button"
+                                className="btn btn-sm"
+                                onClick={() => {
+                                  if (selectedRelease.statusKey === 'conflict') {
+                                    handleTransition(selectedRelease.id, 'recheck_conflict');
+                                  } else {
+                                    handleRunConflictCheck(selectedRelease.id);
+                                  }
+                                }}
+                              >
+                                Re-check
+                              </button>
+                            </div>
+                            {hasConflict && (
+                              <ul style={{ margin: 0, paddingLeft: 16, color: '#7f1d1d', lineHeight: 1.5 }}>
+                                {selectedRelease.conflictCheck.issues.map((issue, i) => (
+                                  <li key={i}>{issue.message}</li>
                                 ))}
-                              </tbody>
-                            </table>
+                              </ul>
+                            )}
                           </div>
                         )}
                       </div>
                     </div>
-                  ) : (
-                    <div className="card">
-                      <h3 className="card-title" style={{ marginBottom: 12 }}>Activity Log</h3>
-                      {!selectedRelease.history || selectedRelease.history.length === 0 ? (
-                        <div className="muted">No activity recorded yet.</div>
-                      ) : (
-                        <div className="table-wrap">
-                          <table>
-                            <thead>
-                              <tr>
-                                <th>Time</th>
-                                <th>Actor</th>
-                                <th>Action</th>
-                                <th>Details</th>
-                              </tr>
-                            </thead>
-                            <tbody>
-                              {selectedRelease.history.map((entry) => (
-                                <tr key={entry.id}>
-                                  <td className="mono" style={{ whiteSpace: 'nowrap' }}>
-                                    {new Date(entry.createdAt).toLocaleString()}
-                                  </td>
-                                  <td><strong>{entry.actorName || entry.actorEmail}</strong></td>
-                                  <td><span className="badge mono">{entry.action}</span></td>
-                                  <td className="mono muted" style={{ fontSize: 12, maxWidth: 480, wordBreak: 'break-word' }}>
-                                    {entry.after ? JSON.stringify(entry.after) : '—'}
-                                  </td>
-                                </tr>
-                              ))}
-                            </tbody>
-                          </table>
-                        </div>
-                      )}
-                    </div>
-                  )}
+                  </div>
 
                   {artifactView && (
                     <div className="modal-backdrop" onClick={() => setArtifactView(null)}>
@@ -1479,6 +1513,7 @@ export function App() {
                       <option value="all">All Statuses</option>
                       <option value="draft">draft</option>
                       <option value="conflict_check">conflict_check</option>
+                      <option value="conflict">conflict</option>
                       <option value="staging_deploying">staging_deploying</option>
                       <option value="qa_review">qa_review</option>
                       <option value="pending_approval">pending_approval</option>

@@ -1679,6 +1679,51 @@ export function createApp(options?: CreateAppOptions) {
     rel.updatedAt = Date.now();
 
     const executedActions: string[] = [];
+
+    if (transition.toStatusKey === 'conflict_check') {
+      const check = runReleaseConflictCheck(store, rel);
+      executedActions.push(check.passed ? 'conflict_check:passed' : `conflict_check:failed(${check.issues.length})`);
+      store.recordAudit({
+        entityType: 'release',
+        entityId: rel.id,
+        action: 'release:conflict_check',
+        actorEmail: actor.email,
+        beforeJson: JSON.stringify({ statusKey: prevStatus }),
+        afterJson: JSON.stringify({
+          passed: check.passed,
+          issueCount: check.issues.length,
+          issues: check.issues.map((i) => i.message),
+        }),
+      });
+      if (!check.passed) {
+        const hasConflictStatus = store.state.workflowStatuses.some(
+          (s) => s.workflowId === rel.workflowId && s.statusKey === 'conflict',
+        );
+        if (hasConflictStatus) {
+          rel.statusKey = 'conflict';
+        }
+        store.recordAudit({
+          entityType: 'release',
+          entityId: rel.id,
+          action: 'release:transition',
+          actorEmail: actor.email,
+          beforeJson: JSON.stringify({ statusKey: prevStatus }),
+          afterJson: JSON.stringify({
+            transitionKey: transition.transitionKey,
+            statusKey: rel.statusKey,
+            executedActions,
+            reason: 'Conflict detection failed',
+          }),
+        });
+        await store.persist();
+        return c.json({
+          release: enrichRelease(store, rel, actor.email),
+          executedActions,
+          conflictCheck: check,
+        });
+      }
+    }
+
     const actions = safeJsonParse<RuleAction[]>(transition.actionsJson, []);
     const targetStatus = store.state.workflowStatuses.find(
       (s) => s.workflowId === rel.workflowId && s.statusKey === transition.toStatusKey,

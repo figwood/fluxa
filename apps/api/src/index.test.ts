@@ -145,13 +145,15 @@ describe('fluxa-api end-to-end IDP flows', () => {
     expect(created.items[0]).toHaveProperty('prodPrevVersion');
     expect(created.history.some((h) => h.action === 'release:create')).toBe(true);
 
-    // Dev runs conflict check before staging deploy
-    const conflictStep = await app.request(`/api/releases/${created.id}/transition`, {
+    // Dev clicks Start -> enters conflict_check and passes conflict detection
+    const startStep = await app.request(`/api/releases/${created.id}/transition`, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${devToken}` },
-      body: JSON.stringify({ transitionKey: 'run_conflict_check' }),
+      body: JSON.stringify({ transitionKey: 'start' }),
     });
-    expect(conflictStep.status).toBe(200);
+    expect(startStep.status).toBe(200);
+    const startData = (await startStep.json()) as { release: { statusKey: string } };
+    expect(startData.release.statusKey).toBe('conflict_check');
 
     // Dev deploys to staging
     const stagingRes = await app.request(`/api/releases/${created.id}/transition`, {
@@ -288,15 +290,27 @@ describe('fluxa-api end-to-end IDP flows', () => {
     expect(lowRel.conflictCheck.passed).toBe(false);
     expect(lowRel.conflictCheck.issues.some((i) => i.rule === 'version_downgrade')).toBe(true);
 
-    // Run conflict check transition -> conflict_check
+    // Start -> conflict check runs and auto-transitions to 'conflict' status on failure
     const toCheck = await app.request(`/api/releases/${lowRel.id}/transition`, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${devToken}` },
-      body: JSON.stringify({ transitionKey: 'run_conflict_check' }),
+      body: JSON.stringify({ transitionKey: 'start' }),
     });
     expect(toCheck.status).toBe(200);
+    const toCheckData = (await toCheck.json()) as { release: { statusKey: string } };
+    expect(toCheckData.release.statusKey).toBe('conflict');
 
-    // Staging deploy blocked with 409
+    // Re-check conflicts while still downgraded -> remains in 'conflict'
+    const recheck = await app.request(`/api/releases/${lowRel.id}/transition`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${devToken}` },
+      body: JSON.stringify({ transitionKey: 'recheck_conflict' }),
+    });
+    expect(recheck.status).toBe(200);
+    const recheckData = (await recheck.json()) as { release: { statusKey: string } };
+    expect(recheckData.release.statusKey).toBe('conflict');
+
+    // Staging deploy cannot be executed from 'conflict' status (409)
     const blocked = await app.request(`/api/releases/${lowRel.id}/transition`, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${devToken}` },

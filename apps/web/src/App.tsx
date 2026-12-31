@@ -143,7 +143,37 @@ interface ReleaseItem {
     allowed: boolean;
     reason: string | null;
   }>;
+  createdAt?: number;
+  updatedAt?: number;
 }
+
+interface ReleaseFilterCriteria {
+  keyword: string;
+  systemId: string;
+  serviceId: string;
+  statusKey: string;
+  workflowId: string;
+  envKey: string;
+  timeRange: 'all' | '1h' | '6h' | '24h' | '7d' | '30d' | 'custom';
+  fromTime: string;
+  toTime: string;
+  reporter: string;
+  assignee: string;
+}
+
+const EMPTY_RELEASE_FILTER: ReleaseFilterCriteria = {
+  keyword: '',
+  systemId: 'all',
+  serviceId: 'all',
+  statusKey: 'all',
+  workflowId: 'all',
+  envKey: 'all',
+  timeRange: 'all',
+  fromTime: '',
+  toTime: '',
+  reporter: '',
+  assignee: '',
+};
 
 interface AuditLogItem {
   id: string;
@@ -265,7 +295,9 @@ export function App() {
   const [selectedReleaseId, setSelectedReleaseId] = useState<string | null>(
     initialRoute.page === 'release-detail' ? initialRoute.key : null,
   );
-  const [releaseStatusFilter, setReleaseStatusFilter] = useState<string>('all');
+  const [releaseFilters, setReleaseFilters] = useState<ReleaseFilterCriteria>(EMPTY_RELEASE_FILTER);
+  const [releaseFilterDraft, setReleaseFilterDraft] = useState<ReleaseFilterCriteria>(EMPTY_RELEASE_FILTER);
+  const [showFilterModal, setShowFilterModal] = useState(false);
   const [artifactView, setArtifactView] = useState<{ title: string; body: string } | null>(null);
 
   const [ruleInput, setRuleInput] = useState(
@@ -1121,9 +1153,204 @@ export function App() {
           )}
 
           {tab === 'releases' && (() => {
-            const filteredReleases = releaseStatusFilter === 'all'
-              ? releases
-              : releases.filter((r) => r.statusKey === releaseStatusFilter);
+            const nowMs = Date.now();
+            const rangeMsMap: Record<string, number> = {
+              '1h': 60 * 60 * 1000,
+              '6h': 6 * 60 * 60 * 1000,
+              '24h': 24 * 60 * 60 * 1000,
+              '7d': 7 * 24 * 60 * 60 * 1000,
+              '30d': 30 * 24 * 60 * 60 * 1000,
+            };
+            const minTimeMs =
+              releaseFilters.timeRange === 'custom'
+                ? (releaseFilters.fromTime ? new Date(releaseFilters.fromTime).getTime() : null)
+                : releaseFilters.timeRange !== 'all'
+                  ? nowMs - (rangeMsMap[releaseFilters.timeRange] ?? 0)
+                  : null;
+            const maxTimeMs =
+              releaseFilters.timeRange === 'custom' && releaseFilters.toTime
+                ? new Date(releaseFilters.toTime).getTime()
+                : null;
+
+            const filteredReleases = releases.filter((r) => {
+              if (releaseFilters.keyword.trim()) {
+                const kw = releaseFilters.keyword.trim().toLowerCase();
+                const hay = `${r.releaseKey} ${r.title} ${r.description}`.toLowerCase();
+                if (!hay.includes(kw)) return false;
+              }
+              if (releaseFilters.systemId !== 'all' && r.systemId !== releaseFilters.systemId) return false;
+              if (releaseFilters.workflowId !== 'all' && r.workflowId !== releaseFilters.workflowId) return false;
+              if (releaseFilters.statusKey !== 'all' && r.statusKey !== releaseFilters.statusKey) return false;
+              if (
+                releaseFilters.serviceId !== 'all' &&
+                !r.items.some((item) => item.serviceId === releaseFilters.serviceId)
+              ) {
+                return false;
+              }
+              if (releaseFilters.envKey !== 'all') {
+                const envRuns = r.deployments.filter((d) => d.envKey === releaseFilters.envKey);
+                if (envRuns.length === 0) return false;
+                if (minTimeMs !== null || maxTimeMs !== null) {
+                  const matchesEnvTime = envRuns.some((d) => {
+                    const ts = d.startedAt ?? d.finishedAt ?? r.updatedAt ?? r.createdAt ?? 0;
+                    if (minTimeMs !== null && ts < minTimeMs) return false;
+                    if (maxTimeMs !== null && ts > maxTimeMs) return false;
+                    return true;
+                  });
+                  if (!matchesEnvTime) return false;
+                }
+              } else if (minTimeMs !== null || maxTimeMs !== null) {
+                const candidates: number[] = [];
+                if (r.createdAt) candidates.push(r.createdAt);
+                if (r.updatedAt) candidates.push(r.updatedAt);
+                for (const d of r.deployments) {
+                  if (d.startedAt) candidates.push(d.startedAt);
+                  if (d.finishedAt) candidates.push(d.finishedAt);
+                }
+                const matchesAny = candidates.some((ts) => {
+                  if (minTimeMs !== null && ts < minTimeMs) return false;
+                  if (maxTimeMs !== null && ts > maxTimeMs) return false;
+                  return true;
+                });
+                if (!matchesAny) return false;
+              }
+              if (releaseFilters.reporter.trim()) {
+                const q = releaseFilters.reporter.trim().toLowerCase();
+                const rep = `${r.reporterName ?? ''} ${r.reporterEmail}`.toLowerCase();
+                if (!rep.includes(q)) return false;
+              }
+              if (releaseFilters.assignee.trim()) {
+                const q = releaseFilters.assignee.trim().toLowerCase();
+                const asg = `${r.assigneeName ?? ''} ${r.assigneeEmail ?? ''}`.toLowerCase();
+                if (!asg.includes(q)) return false;
+              }
+              return true;
+            });
+
+            const activeFilterChips: Array<{ key: string; label: string; onClear: () => void }> = [];
+            if (releaseFilters.keyword.trim()) {
+              activeFilterChips.push({
+                key: 'keyword',
+                label: `Keyword: ${releaseFilters.keyword.trim()}`,
+                onClear: () => setReleaseFilters((f) => ({ ...f, keyword: '' })),
+              });
+            }
+            if (releaseFilters.systemId !== 'all') {
+              const sysName = systems.find((s) => s.id === releaseFilters.systemId)?.name ?? releaseFilters.systemId;
+              activeFilterChips.push({
+                key: 'system',
+                label: `System: ${sysName}`,
+                onClear: () => setReleaseFilters((f) => ({ ...f, systemId: 'all' })),
+              });
+            }
+            if (releaseFilters.serviceId !== 'all') {
+              const svcSlug = services.find((s) => s.id === releaseFilters.serviceId)?.slug ?? releaseFilters.serviceId;
+              activeFilterChips.push({
+                key: 'service',
+                label: `Service: ${svcSlug}`,
+                onClear: () => setReleaseFilters((f) => ({ ...f, serviceId: 'all' })),
+              });
+            }
+            if (releaseFilters.statusKey !== 'all') {
+              activeFilterChips.push({
+                key: 'status',
+                label: `Status: ${releaseFilters.statusKey}`,
+                onClear: () => setReleaseFilters((f) => ({ ...f, statusKey: 'all' })),
+              });
+            }
+            if (releaseFilters.workflowId !== 'all') {
+              const wfName = workflows.find((w) => w.id === releaseFilters.workflowId)?.name ?? releaseFilters.workflowId;
+              activeFilterChips.push({
+                key: 'workflow',
+                label: `Workflow: ${wfName}`,
+                onClear: () => setReleaseFilters((f) => ({ ...f, workflowId: 'all' })),
+              });
+            }
+            if (releaseFilters.envKey !== 'all') {
+              activeFilterChips.push({
+                key: 'env',
+                label: `Env: ${releaseFilters.envKey}`,
+                onClear: () => setReleaseFilters((f) => ({ ...f, envKey: 'all' })),
+              });
+            }
+            if (releaseFilters.timeRange !== 'all') {
+              const timeLabel =
+                releaseFilters.timeRange === 'custom'
+                  ? `${releaseFilters.fromTime || '...'} ~ ${releaseFilters.toTime || '...'}`
+                  : `Last ${releaseFilters.timeRange}`;
+              activeFilterChips.push({
+                key: 'time',
+                label: `Time: ${timeLabel}`,
+                onClear: () => setReleaseFilters((f) => ({ ...f, timeRange: 'all', fromTime: '', toTime: '' })),
+              });
+            }
+            if (releaseFilters.reporter.trim()) {
+              activeFilterChips.push({
+                key: 'reporter',
+                label: `Reporter: ${releaseFilters.reporter.trim()}`,
+                onClear: () => setReleaseFilters((f) => ({ ...f, reporter: '' })),
+              });
+            }
+            if (releaseFilters.assignee.trim()) {
+              activeFilterChips.push({
+                key: 'assignee',
+                label: `Assignee: ${releaseFilters.assignee.trim()}`,
+                onClear: () => setReleaseFilters((f) => ({ ...f, assignee: '' })),
+              });
+            }
+
+            const exportFilteredToCsv = () => {
+              const escapeCsv = (val: string) => {
+                if (/[",\n\r]/.test(val)) return `"${val.replace(/"/g, '""')}"`;
+                return val;
+              };
+              const header = [
+                'Key',
+                'Title',
+                'System',
+                'Workflow',
+                'Services',
+                'Status',
+                'Reporter',
+                'Assignee',
+                'CC To',
+                'Last Staging Deploy',
+                'Last Prod Deploy',
+                'Created At',
+              ];
+              const rows = filteredReleases.map((r) => {
+                const lastStg = r.deployments.find((d) => d.envKey === 'staging')?.startedAt;
+                const lastProd = r.deployments.find((d) => d.envKey === 'prod')?.startedAt;
+                return [
+                  r.releaseKey,
+                  r.title,
+                  r.systemName,
+                  r.workflowName,
+                  r.items.map((i) => `${i.serviceSlug}@${i.targetVersion}`).join('; '),
+                  r.statusKey,
+                  r.reporterName ?? r.reporterEmail,
+                  r.assigneeName ?? r.assigneeEmail ?? '',
+                  r.ccTo ?? '',
+                  lastStg ? new Date(lastStg).toISOString() : '',
+                  lastProd ? new Date(lastProd).toISOString() : '',
+                  r.createdAt ? new Date(r.createdAt).toISOString() : '',
+                ]
+                  .map((v) => escapeCsv(String(v)))
+                  .join(',');
+              });
+              const csvContent = `\uFEFF${[header.join(','), ...rows].join('\r\n')}`;
+              const blob = new Blob([csvContent], { type: 'text/csv;charset=utf-8;' });
+              const url = URL.createObjectURL(blob);
+              const link = document.createElement('a');
+              const dateTag = new Date().toISOString().slice(0, 10);
+              link.href = url;
+              link.download = `fluxa-releases-${dateTag}.csv`;
+              document.body.appendChild(link);
+              link.click();
+              document.body.removeChild(link);
+              URL.revokeObjectURL(url);
+              notify(`Exported ${filteredReleases.length} release(s) to CSV`);
+            };
             const selectedRelease = releases.find((r) => r.id === selectedReleaseId || r.releaseKey === selectedReleaseId) ?? null;
             const isQaOnly = Boolean(
               currentUser &&
@@ -1995,44 +2222,108 @@ export function App() {
             }
 
             return (
-              <div className="card">
-                <div className="card-header">
-                  <div className="row">
-                    <h2 className="card-title">Releases</h2>
-                    <select
-                      className="select"
-                      style={{ width: 'auto' }}
-                      value={releaseStatusFilter}
-                      onChange={(e) => setReleaseStatusFilter(e.target.value)}
-                    >
-                      <option value="all">All Statuses</option>
-                      <option value="draft">draft</option>
-                      <option value="conflict_check">conflict_check</option>
-                      <option value="conflict">conflict</option>
-                      <option value="staging_deploying">staging_deploying</option>
-                      <option value="qa_review">qa_review</option>
-                      <option value="pending_approval">pending_approval</option>
-                      <option value="approved">approved</option>
-                      <option value="deploying">deploying</option>
-                      <option value="released">released</option>
-                      <option value="rolled_back">rolled_back</option>
-                      <option value="rejected">rejected</option>
-                      <option value="terminated">terminated</option>
-                      <option value="failed">failed</option>
-                    </select>
+              <>
+                <div className="card">
+                  <div className="card-header">
+                    <div className="row" style={{ gap: 8 }}>
+                      <h2 className="card-title">Releases</h2>
+                      <span className="muted" style={{ fontSize: 12 }}>
+                        ({filteredReleases.length}/{releases.length})
+                      </span>
+                    </div>
+                    <div className="row" style={{ gap: 8, flexWrap: 'wrap' }}>
+                      <button
+                        type="button"
+                        className="btn btn-sm"
+                        onClick={() => {
+                          setReleaseFilterDraft(releaseFilters);
+                          setShowFilterModal(true);
+                        }}
+                      >
+                        Filter{activeFilterChips.length > 0 ? ` (${activeFilterChips.length})` : ''}
+                      </button>
+                      {activeFilterChips.length > 0 && (
+                        <button
+                          type="button"
+                          className="btn btn-sm"
+                          onClick={() => setReleaseFilters(EMPTY_RELEASE_FILTER)}
+                        >
+                          Clear Filters
+                        </button>
+                      )}
+                      <button
+                        type="button"
+                        className="btn btn-sm"
+                        disabled={filteredReleases.length === 0}
+                        onClick={exportFilteredToCsv}
+                      >
+                        Export CSV
+                      </button>
+                      <button
+                        type="button"
+                        className="btn btn-primary"
+                        disabled={isQaOnly}
+                        title={isQaOnly ? 'QA role cannot create releases' : 'Create a new release'}
+                        onClick={() => navigate({ page: 'release-new' })}
+                      >
+                        + Create Release
+                      </button>
+                    </div>
                   </div>
-                  <button
-                    type="button"
-                    className="btn btn-primary"
-                    disabled={isQaOnly}
-                    title={isQaOnly ? 'QA role cannot create releases' : 'Create a new release'}
-                    onClick={() => navigate({ page: 'release-new' })}
-                  >
-                    + Create Release
-                  </button>
-                </div>
 
-                <div className="table-wrap">
+                  {activeFilterChips.length > 0 && (
+                    <div
+                      className="row"
+                      style={{
+                        gap: 8,
+                        flexWrap: 'wrap',
+                        padding: '10px 12px',
+                        marginBottom: 14,
+                        borderRadius: 8,
+                        background: 'var(--surface-muted)',
+                        border: '1px solid var(--border)',
+                        alignItems: 'center',
+                      }}
+                    >
+                      <span className="muted" style={{ fontSize: 12, fontWeight: 600 }}>Active Filters:</span>
+                      {activeFilterChips.map((chip) => (
+                        <span
+                          key={chip.key}
+                          className="badge badge-primary"
+                          style={{ display: 'inline-flex', alignItems: 'center', gap: 6, padding: '4px 8px' }}
+                        >
+                          <span>{chip.label}</span>
+                          <button
+                            type="button"
+                            aria-label={`Remove ${chip.label}`}
+                            onClick={chip.onClear}
+                            style={{
+                              background: 'transparent',
+                              border: 0,
+                              color: 'inherit',
+                              cursor: 'pointer',
+                              padding: 0,
+                              fontSize: 13,
+                              lineHeight: 1,
+                              opacity: 0.85,
+                            }}
+                          >
+                            ×
+                          </button>
+                        </span>
+                      ))}
+                      <button
+                        type="button"
+                        className="btn btn-sm"
+                        style={{ marginLeft: 'auto' }}
+                        onClick={() => setReleaseFilters(EMPTY_RELEASE_FILTER)}
+                      >
+                        Clear All
+                      </button>
+                    </div>
+                  )}
+
+                  <div className="table-wrap">
                   <table>
                     <thead>
                       <tr>
@@ -2082,6 +2373,195 @@ export function App() {
                   </table>
                 </div>
               </div>
+
+              {showFilterModal && (
+                <div className="modal-backdrop" onClick={() => setShowFilterModal(false)}>
+                  <form
+                    className="modal modal-lg"
+                    onClick={(e) => e.stopPropagation()}
+                    onSubmit={(e) => {
+                      e.preventDefault();
+                      setReleaseFilters(releaseFilterDraft);
+                      setShowFilterModal(false);
+                    }}
+                  >
+                    <div className="modal-header">
+                      <h3 className="modal-title">Filter Releases</h3>
+                      <button type="button" className="btn btn-sm" onClick={() => setShowFilterModal(false)}>
+                        Close
+                      </button>
+                    </div>
+                    <div className="form-grid" style={{ gridTemplateColumns: 'repeat(2, minmax(0, 1fr))' }}>
+                      <div className="field">
+                        <label>Keyword (Key / Title / Description)</label>
+                        <input
+                          className="input"
+                          placeholder="e.g. checkout, REL-102"
+                          value={releaseFilterDraft.keyword}
+                          onChange={(e) => setReleaseFilterDraft({ ...releaseFilterDraft, keyword: e.target.value })}
+                        />
+                      </div>
+                      <div className="field">
+                        <label>Status</label>
+                        <select
+                          className="select"
+                          value={releaseFilterDraft.statusKey}
+                          onChange={(e) => setReleaseFilterDraft({ ...releaseFilterDraft, statusKey: e.target.value })}
+                        >
+                          <option value="all">All Statuses</option>
+                          <option value="draft">draft</option>
+                          <option value="conflict_check">conflict_check</option>
+                          <option value="conflict">conflict</option>
+                          <option value="staging_deploying">staging_deploying</option>
+                          <option value="qa_review">qa_review</option>
+                          <option value="pending_approval">pending_approval</option>
+                          <option value="approved">approved</option>
+                          <option value="deploying">deploying</option>
+                          <option value="released">released</option>
+                          <option value="rolled_back">rolled_back</option>
+                          <option value="rejected">rejected</option>
+                          <option value="terminated">terminated</option>
+                          <option value="failed">failed</option>
+                        </select>
+                      </div>
+                      <div className="field">
+                        <label>System</label>
+                        <select
+                          className="select"
+                          value={releaseFilterDraft.systemId}
+                          onChange={(e) => setReleaseFilterDraft({ ...releaseFilterDraft, systemId: e.target.value })}
+                        >
+                          <option value="all">All Systems</option>
+                          {systems.map((s) => (
+                            <option key={s.id} value={s.id}>
+                              {s.name} ({s.code})
+                            </option>
+                          ))}
+                        </select>
+                      </div>
+                      <div className="field">
+                        <label>Service</label>
+                        <select
+                          className="select"
+                          value={releaseFilterDraft.serviceId}
+                          onChange={(e) => setReleaseFilterDraft({ ...releaseFilterDraft, serviceId: e.target.value })}
+                        >
+                          <option value="all">All Services</option>
+                          {services.map((s) => (
+                            <option key={s.id} value={s.id}>
+                              {s.slug}
+                            </option>
+                          ))}
+                        </select>
+                      </div>
+                      <div className="field">
+                        <label>Workflow</label>
+                        <select
+                          className="select"
+                          value={releaseFilterDraft.workflowId}
+                          onChange={(e) => setReleaseFilterDraft({ ...releaseFilterDraft, workflowId: e.target.value })}
+                        >
+                          <option value="all">All Workflows</option>
+                          {workflows.map((wf) => (
+                            <option key={wf.id} value={wf.id}>
+                              {wf.name}
+                            </option>
+                          ))}
+                        </select>
+                      </div>
+                      <div className="field">
+                        <label>Deployed Environment</label>
+                        <select
+                          className="select"
+                          value={releaseFilterDraft.envKey}
+                          onChange={(e) => setReleaseFilterDraft({ ...releaseFilterDraft, envKey: e.target.value })}
+                        >
+                          <option value="all">Any Environment</option>
+                          <option value="staging">staging</option>
+                          <option value="prod">prod</option>
+                        </select>
+                      </div>
+                      <div className="field">
+                        <label>Time Range</label>
+                        <select
+                          className="select"
+                          value={releaseFilterDraft.timeRange}
+                          onChange={(e) =>
+                            setReleaseFilterDraft({
+                              ...releaseFilterDraft,
+                              timeRange: e.target.value as ReleaseFilterCriteria['timeRange'],
+                            })
+                          }
+                        >
+                          <option value="all">Any Time</option>
+                          <option value="1h">Last 1 hour</option>
+                          <option value="6h">Last 6 hours</option>
+                          <option value="24h">Last 24 hours</option>
+                          <option value="7d">Last 7 days</option>
+                          <option value="30d">Last 30 days</option>
+                          <option value="custom">Custom range</option>
+                        </select>
+                      </div>
+                      <div className="field">
+                        <label>Reporter</label>
+                        <input
+                          className="input"
+                          placeholder="Name or email"
+                          value={releaseFilterDraft.reporter}
+                          onChange={(e) => setReleaseFilterDraft({ ...releaseFilterDraft, reporter: e.target.value })}
+                        />
+                      </div>
+                      <div className="field">
+                        <label>Assignee</label>
+                        <input
+                          className="input"
+                          placeholder="Name or email"
+                          value={releaseFilterDraft.assignee}
+                          onChange={(e) => setReleaseFilterDraft({ ...releaseFilterDraft, assignee: e.target.value })}
+                        />
+                      </div>
+                      {releaseFilterDraft.timeRange === 'custom' && (
+                        <>
+                          <div className="field">
+                            <label>From</label>
+                            <input
+                              type="datetime-local"
+                              className="input"
+                              value={releaseFilterDraft.fromTime}
+                              onChange={(e) => setReleaseFilterDraft({ ...releaseFilterDraft, fromTime: e.target.value })}
+                            />
+                          </div>
+                          <div className="field">
+                            <label>To</label>
+                            <input
+                              type="datetime-local"
+                              className="input"
+                              value={releaseFilterDraft.toTime}
+                              onChange={(e) => setReleaseFilterDraft({ ...releaseFilterDraft, toTime: e.target.value })}
+                            />
+                          </div>
+                        </>
+                      )}
+                    </div>
+                    <div className="modal-footer">
+                      <button
+                        type="button"
+                        className="btn"
+                        onClick={() => setReleaseFilterDraft(EMPTY_RELEASE_FILTER)}
+                      >
+                        Reset
+                      </button>
+                      <button type="button" className="btn" onClick={() => setShowFilterModal(false)}>
+                        Cancel
+                      </button>
+                      <button type="submit" className="btn btn-primary">
+                        Apply Filters
+                      </button>
+                    </div>
+                  </form>
+                </div>
+              )}
+              </>
             );
           })()}
 

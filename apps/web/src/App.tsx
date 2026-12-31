@@ -464,7 +464,10 @@ export function App() {
         const status = await apiRequest<{ demoMode: boolean; setupCompleted: boolean; needsAdmin: boolean }>('/api/setup/status');
         setSetupStatus(status);
 
-        if (getStoredToken()) {
+        if (!status.demoMode && status.needsAdmin) {
+          setStoredToken(null);
+          setCurrentUser(null);
+        } else if (getStoredToken()) {
           try {
             const me = await apiRequest<{ user: DemoUser }>('/api/auth/me');
             setCurrentUser(me.user);

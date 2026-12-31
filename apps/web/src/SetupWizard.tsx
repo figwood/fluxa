@@ -378,7 +378,7 @@ export function SetupWizard({ needsAdmin, onNotify, onComplete, onAdminCreated, 
             <p className="muted" style={{ marginTop: 0, marginBottom: 16, fontSize: 13 }}>
               This account receives the global <strong>admin</strong> role with full access to workflows, roles, systems, and releases.
             </p>
-            {currentUserEmail ? (
+            {!needsAdmin && currentUserEmail ? (
               <div>
                 <div className="badge badge-success" style={{ marginBottom: 14 }}>
                   Signed in as {currentUserEmail} (admin)

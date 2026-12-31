@@ -934,10 +934,20 @@ export function createApp(options?: CreateAppOptions) {
     const actor = requireActor(c);
     if (!actor) return c.json({ error: 'Unauthorized' }, 401);
     const store = c.get('store');
+    const user = store.state.users.find((u) => u.email.toLowerCase() === actor.email.toLowerCase());
+    if (!user) {
+      return c.json({ error: 'Unauthorized: user not found' }, 401);
+    }
+    if (!isDemoMode(c.env) && user.authSource === 'demo') {
+      return c.json({ error: 'Unauthorized: demo session disabled' }, 401);
+    }
     return c.json({
       user: {
-        ...actor,
-        access: store.getUserPermissions(actor.email),
+        id: user.id,
+        email: user.email,
+        displayName: user.displayName,
+        authSource: user.authSource,
+        access: store.getUserPermissions(user.email),
       },
     });
   });

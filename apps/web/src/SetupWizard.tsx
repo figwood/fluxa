@@ -287,10 +287,12 @@ export function SetupWizard({ needsAdmin, onNotify, onComplete, onAdminCreated, 
     e.preventDefault();
     setBusy(true);
     try {
+      const defaultEnvKeys = Array.from(new Set(['staging', 'prod', ...environments.map((ev) => ev.key)]));
       await apiRequest('/api/systems', {
         method: 'POST',
         body: JSON.stringify({
           ...sysForm,
+          envKeys: defaultEnvKeys,
           ownerEmail: sysForm.ownerEmail || currentUserEmail || '',
         }),
       });
@@ -299,7 +301,7 @@ export function SetupWizard({ needsAdmin, onNotify, onComplete, onAdminCreated, 
         name: '',
         description: '',
         ownerEmail: currentUserEmail ?? '',
-        envKeys: environments.map((ev) => ev.key),
+        envKeys: defaultEnvKeys,
         notifyGroupId: '',
       });
       onNotify('System created');
@@ -730,7 +732,7 @@ export function SetupWizard({ needsAdmin, onNotify, onComplete, onAdminCreated, 
           <div className="card">
             <h2 className="card-title" style={{ marginBottom: 6 }}>Create Systems &amp; Assign Members</h2>
             <p className="muted" style={{ marginTop: 0, marginBottom: 16, fontSize: 13 }}>
-              A system groups related services, target environments, notification channels, and team members.
+              A system groups related services, notification channels, and team members. Staging and production environments are enabled automatically.
             </p>
             <form onSubmit={handleAddSystem} style={{ marginBottom: 18 }}>
               <div className="form-grid" style={{ display: 'grid', gridTemplateColumns: 'repeat(2, minmax(0, 1fr))', gap: 12 }}>
@@ -753,31 +755,6 @@ export function SetupWizard({ needsAdmin, onNotify, onComplete, onAdminCreated, 
                     {notifyGroups.map((ng) => <option key={ng.id} value={ng.id}>{ng.name} ({ng.type})</option>)}
                   </select>
                 </div>
-                {environments.length > 0 && (
-                  <div className="field" style={{ gridColumn: '1 / -1' }}>
-                    <label>Environments</label>
-                    <div className="row" style={{ gap: 14, flexWrap: 'wrap', paddingTop: 4 }}>
-                      {environments.map((ev) => {
-                        const checked = sysForm.envKeys.includes(ev.key);
-                        return (
-                          <label key={ev.key} className="row" style={{ cursor: 'pointer', fontSize: 13 }}>
-                            <input
-                              type="checkbox"
-                              checked={checked}
-                              onChange={() =>
-                                setSysForm((prev) => ({
-                                  ...prev,
-                                  envKeys: checked ? prev.envKeys.filter((k) => k !== ev.key) : [...prev.envKeys, ev.key],
-                                }))
-                              }
-                            />
-                            <span>{ev.key}</span>
-                          </label>
-                        );
-                      })}
-                    </div>
-                  </div>
-                )}
               </div>
               <div className="row" style={{ justifyContent: 'flex-end', marginTop: 12 }}>
                 <button type="submit" className="btn btn-primary btn-sm" disabled={busy}>+ Add System</button>
@@ -830,15 +807,14 @@ export function SetupWizard({ needsAdmin, onNotify, onComplete, onAdminCreated, 
 
             <div className="table-wrap" style={{ marginBottom: 16 }}>
               <table>
-                <thead><tr><th>Code</th><th>Name</th><th>Environments</th><th>Members</th></tr></thead>
+                <thead><tr><th>Code</th><th>Name</th><th>Members</th></tr></thead>
                 <tbody>
                   {systems.length === 0 ? (
-                    <tr><td colSpan={4} className="muted" style={{ textAlign: 'center', padding: 16 }}>No systems added yet.</td></tr>
+                    <tr><td colSpan={3} className="muted" style={{ textAlign: 'center', padding: 16 }}>No systems added yet.</td></tr>
                   ) : systems.map((s) => (
                     <tr key={s.id}>
                       <td className="mono"><strong>{s.code}</strong></td>
                       <td>{s.name}</td>
-                      <td><div className="row">{(s.envKeys ?? []).map((k) => <span key={k} className="badge">{k}</span>)}</div></td>
                       <td><div className="row">{s.members.map((m) => <span key={m.id} className="badge">{users.find((u) => u.email.toLowerCase() === m.userEmail.toLowerCase())?.displayName ?? m.userEmail}: {m.roleName}</span>)}</div></td>
                     </tr>
                   ))}

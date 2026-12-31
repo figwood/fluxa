@@ -22,12 +22,14 @@ WORKDIR /app
 ENV NODE_ENV=production \
     PORT=3000 \
     STATIC_DIR=/app/public \
+    DATA_DIR=/data \
+    FLUXA_DATA_FILE=/data/fluxa-store.json \
     DATABASE_PATH=/data/fluxa.db \
     ARTIFACTS_DIR=/data/artifacts
 
 RUN addgroup -g 1001 -S nodejs && adduser -S fluxa -u 1001 \
-    && mkdir -p /data/artifacts \
-    && chown -R fluxa:nodejs /data
+    && mkdir -p /data/artifacts /app/data \
+    && chown -R fluxa:nodejs /data /app/data
 
 COPY --from=builder /app/apps/api/dist/node.js ./server.js
 COPY --from=builder /app/apps/web/dist ./public

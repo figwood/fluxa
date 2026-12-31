@@ -155,6 +155,19 @@ export const createWorkflowTransitionSchema = z.object({
 // Release & Deployment Schemas
 // ---------------------------------------------------------------------------
 
+export const envChangeSchema = z.object({
+  envKey: z.enum(['staging', 'prod']),
+  scope: z.enum(['system', 'service']),
+  op: z.enum(['create', 'update', 'delete']),
+  key: z
+    .string()
+    .min(1)
+    .max(128)
+    .regex(/^[A-Z][A-Z0-9_]*$/),
+  value: z.string().max(4096).default(''),
+  isSecret: z.boolean().default(false),
+});
+
 export const createReleaseSchema = z.object({
   systemId: z.string().min(1),
   workflowId: z.string().min(1),
@@ -170,12 +183,14 @@ export const createReleaseSchema = z.object({
       }),
     )
     .min(1),
+  envChanges: z.array(envChangeSchema).default([]),
 });
 
 export const updateReleaseSchema = z.object({
   title: z.string().min(1).max(200).optional(),
   description: z.string().max(2000).optional(),
   ccTo: z.string().max(500).optional(),
+  envChanges: z.array(envChangeSchema).optional(),
 });
 
 export const transitionReleaseSchema = z.object({
@@ -207,6 +222,7 @@ export type UpsertEnvVarInput = z.infer<typeof upsertEnvVarSchema>;
 export type CreateWorkflowInput = z.infer<typeof createWorkflowSchema>;
 export type CreateWorkflowStatusInput = z.infer<typeof createWorkflowStatusSchema>;
 export type CreateWorkflowTransitionInput = z.infer<typeof createWorkflowTransitionSchema>;
+export type EnvChangeInput = z.infer<typeof envChangeSchema>;
 export type CreateReleaseInput = z.infer<typeof createReleaseSchema>;
 export type TransitionReleaseInput = z.infer<typeof transitionReleaseSchema>;
 export type CreateIntegrationInput = z.infer<typeof createIntegrationSchema>;

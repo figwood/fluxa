@@ -362,4 +362,101 @@ describe('fluxa-api end-to-end IDP flows', () => {
     expect(secondStartData.release.conflictCheck.passed).toBe(false);
     expect(secondStartData.release.conflictCheck.issues.some((i) => i.rule === 'earlier_pending_release')).toBe(true);
   });
+
+  it('supports single-service wf-env-vars workflow applying env var CRUD across staging and prod', async () => {
+    const app = createApp();
+    const devToken = await demoLogin(app, 'dev@fluxa.dev');
+    const qaToken = await demoLogin(app, 'qa@fluxa.dev');
+    const leadToken = await demoLogin(app, 'lead@fluxa.dev');
+
+    // Rejects multiple services on wf-env-vars
+    const multiSvc = await app.request('/api/releases', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${devToken}` },
+      body: JSON.stringify({
+        systemId: 'sys-payments',
+        workflowId: 'wf-env-vars',
+        envKey: 'prod',
+        title: 'Should fail multi service',
+        description: '',
+        services: [
+          { serviceId: 'svc-checkout-api', targetVersion: 'v1.4.0' },
+          { serviceId: 'svc-ledger-worker', targetVersion: 'v1.4.0' },
+        ],
+        envChanges: [],
+      }),
+    });
+    expect(multiSvc.status).toBe(400);
+
+    // Create single-service env vars release with staging create and prod update
+    const createdRes = await app.request('/api/releases', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${devToken}` },
+      body: JSON.stringify({
+        systemId: 'sys-payments',
+        workflowId: 'wf-env-vars',
+        envKey: 'prod',
+        title: 'Env vars update for checkout-api',
+        description: 'Add staging flag and update prod LOG_LEVEL',
+        services: [{ serviceId: 'svc-checkout-api', targetVersion: 'v1.4.0' }],
+        envChanges: [
+          { envKey: 'staging', scope: 'service', op: 'create', key: 'FEATURE_FLAG_X', value: 'true', isSecret: false },
+          { envKey: 'prod', scope: 'service', op: 'update', key: 'LOG_LEVEL', value: 'error', isSecret: false },
+        ],
+      }),
+    });
+    expect(createdRes.status).toBe(201);
+    const rel = (await createdRes.json()) as { id: string; envChanges: unknown[] };
+    expect(rel.envChanges.length).toBe(2);
+
+    // Deploy staging -> applies staging FEATURE_FLAG_X
+    const stg = await app.request(`/api/releases/${rel.id}/transition`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${devToken}` },
+      body: JSON.stringify({ transitionKey: 'deploy_staging' }),
+    });
+    expect(stg.status).toBe(200);
+
+    const stgEnvRes = await app.request('/api/services/svc-checkout-api/resolved-env?envKey=staging');
+    const stgEnv = (await stgEnvRes.json()) as { vars: Array<{ key: string; value: string }> };
+    expect(stgEnv.vars.find((v) => v.key === 'FEATURE_FLAG_X')?.value).toBe('true');
+
+    // Submit QA -> QA Approve -> Lead Approve -> Deploy Prod -> Mark Released
+    expect((await app.request(`/api/releases/${rel.id}/transition`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${devToken}` },
+      body: JSON.stringify({ transitionKey: 'submit_qa' }),
+    })).status).toBe(200);
+
+    expect((await app.request(`/api/releases/${rel.id}/transition`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${qaToken}` },
+      body: JSON.stringify({ transitionKey: 'qa_approve' }),
+    })).status).toBe(200);
+
+    expect((await app.request(`/api/releases/${rel.id}/transition`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${leadToken}` },
+      body: JSON.stringify({ transitionKey: 'approve' }),
+    })).status).toBe(200);
+
+    expect((await app.request(`/api/releases/${rel.id}/transition`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${leadToken}` },
+      body: JSON.stringify({ transitionKey: 'deploy' }),
+    })).status).toBe(200);
+
+    const prodEnvRes = await app.request('/api/services/svc-checkout-api/resolved-env?envKey=prod');
+    const prodEnv = (await prodEnvRes.json()) as { vars: Array<{ key: string; value: string }> };
+    expect(prodEnv.vars.find((v) => v.key === 'LOG_LEVEL')?.value).toBe('error');
+
+    const released = await app.request(`/api/releases/${rel.id}/transition`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${leadToken}` },
+      body: JSON.stringify({ transitionKey: 'mark_released' }),
+    });
+    expect(released.status).toBe(200);
+    const releasedData = (await released.json()) as { release: { statusKey: string } };
+    expect(releasedData.release.statusKey).toBe('released');
+  });
 });

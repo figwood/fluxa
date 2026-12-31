@@ -130,6 +130,7 @@ export interface StoredRelease {
   title: string;
   description: string;
   ccTo: string;
+  envChangesJson?: string;
   statusKey: string;
   reporterEmail: string;
   assigneeEmail: string | null;

@@ -4,7 +4,16 @@ import { parseRoute, pushRoute, type AppRoute } from './router';
 import { WorkflowEditor, type WorkflowData } from './WorkflowEditor';
 import { ServiceVersionCascader } from './Cascader';
 
-type TabKey = 'statistics' | 'catalog' | 'releases' | 'config' | 'workflows' | 'governance';
+type TabKey = 'statistics' | 'catalog' | 'releases' | 'workflows' | 'governance';
+
+interface EnvChangeItem {
+  envKey: 'staging' | 'prod';
+  scope: 'system' | 'service';
+  op: 'create' | 'update' | 'delete';
+  key: string;
+  value: string;
+  isSecret: boolean;
+}
 
 interface DemoUser {
   id: string;
@@ -79,6 +88,7 @@ interface ReleaseItem {
   title: string;
   description: string;
   ccTo?: string;
+  envChanges?: EnvChangeItem[];
   statusKey: string;
   reporterEmail: string;
   reporterName?: string;
@@ -184,11 +194,9 @@ export function App() {
   const initialTab: TabKey =
     initialRoute.page === 'release-new' || initialRoute.page === 'release-detail' || initialRoute.page === 'releases'
       ? 'releases'
-      : initialRoute.page === 'config-detail'
-        ? 'config'
-        : initialRoute.page === 'audit'
-          ? 'governance'
-          : initialRoute.page;
+      : initialRoute.page === 'audit'
+        ? 'governance'
+        : initialRoute.page;
 
   const [tab, setTab] = useState<TabKey>(initialTab);
   const [toast, setToast] = useState<{ msg: string; error?: boolean } | null>(null);
@@ -214,7 +222,16 @@ export function App() {
   const [newSvc, setNewSvc] = useState({ systemId: 'sys-payments', slug: '', name: '', repoProvider: 'github', repoRef: '' });
   const [tagsView, setTagsView] = useState<{ slug: string; tags: Array<{ name: string; commitSha: string }> } | null>(null);
 
-  const [newRel, setNewRel] = useState({ systemId: 'sys-payments', title: '', description: '', ccTo: '' });
+  const [newRel, setNewRel] = useState({ systemId: 'sys-payments', workflowId: 'wf-golden-path', title: '', description: '', ccTo: '' });
+  const [stagedEnvChanges, setStagedEnvChanges] = useState<EnvChangeItem[]>([]);
+  const [envDraft, setEnvDraft] = useState<{
+    envKey: 'staging' | 'prod';
+    scope: 'system' | 'service';
+    key: string;
+    value: string;
+    isSecret: boolean;
+  }>({ envKey: 'staging', scope: 'service', key: '', value: '', isSecret: false });
+  const [editingEnvRow, setEditingEnvRow] = useState<{ envKey: 'staging' | 'prod'; scope: 'system' | 'service'; key: string; value: string; isSecret: boolean } | null>(null);
   const [createReleaseErrors, setCreateReleaseErrors] = useState<string[]>([]);
   const [statusMenuOpen, setStatusMenuOpen] = useState(false);
   const [releaseDetailTab, setReleaseDetailTab] = useState<'details' | 'history'>('details');
@@ -239,20 +256,6 @@ export function App() {
   const [releaseStatusFilter, setReleaseStatusFilter] = useState<string>('all');
   const [artifactView, setArtifactView] = useState<{ title: string; body: string } | null>(null);
 
-  const [cfgScope, setCfgScope] = useState<'system' | 'service'>(
-    initialRoute.page === 'config-detail' ? initialRoute.scope : 'service',
-  );
-  const [cfgScopeId, setCfgScopeId] = useState(
-    initialRoute.page === 'config-detail' ? initialRoute.scopeId : 'svc-checkout-api',
-  );
-  const [cfgEnvKey, setCfgEnvKey] = useState(
-    initialRoute.page === 'config-detail' ? initialRoute.envKey : 'prod',
-  );
-  const [cfgKey, setCfgKey] = useState('');
-  const [cfgValue, setCfgValue] = useState('');
-  const [cfgSecret, setCfgSecret] = useState(false);
-  const [resolvedEnv, setResolvedEnv] = useState<ResolvedEnvVar[]>([]);
-
   const [ruleInput, setRuleInput] = useState(
     JSON.stringify({ all: [{ inSystemRole: 'tech_leader' }, { neq: ['$operator', '$reporter'] }] }, null, 2),
   );
@@ -261,12 +264,6 @@ export function App() {
   const notify = useCallback((msg: string, error = false) => {
     setToast({ msg, error });
     setTimeout(() => setToast(null), 3200);
-  }, []);
-
-  const loadResolvedEnv = useCallback(async (serviceId: string, envKey: string) => {
-    if (!serviceId) return;
-    const data = await apiRequest<{ vars: ResolvedEnvVar[] }>(`/api/services/${serviceId}/resolved-env?envKey=${envKey}`);
-    setResolvedEnv(data.vars);
   }, []);
 
   const applyRoute = useCallback(
@@ -287,23 +284,13 @@ export function App() {
         setTab('statistics');
       } else if (route.page === 'catalog') {
         setTab('catalog');
-      } else if (route.page === 'config') {
-        setTab('config');
-      } else if (route.page === 'config-detail') {
-        setTab('config');
-        setCfgScope(route.scope);
-        setCfgScopeId(route.scopeId);
-        setCfgEnvKey(route.envKey);
-        if (route.scope === 'service') {
-          loadResolvedEnv(route.scopeId, route.envKey).catch(() => {});
-        }
       } else if (route.page === 'workflows') {
         setTab('workflows');
       } else if (route.page === 'audit') {
         setTab('governance');
       }
     },
-    [loadResolvedEnv],
+    [],
   );
 
   const navigate = useCallback(
@@ -374,11 +361,6 @@ export function App() {
           setCurrentUser(login.user);
         }
         await refreshAll();
-        if (initialRoute.page === 'config-detail' && initialRoute.scope === 'service') {
-          await loadResolvedEnv(initialRoute.scopeId, initialRoute.envKey);
-        } else {
-          await loadResolvedEnv('svc-checkout-api', 'prod');
-        }
       } catch (err) {
         notify(err instanceof Error ? err.message : 'Failed to load data', true);
       }
@@ -490,7 +472,10 @@ export function App() {
 
   async function handleCreateRelease(e: React.FormEvent) {
     e.preventDefault();
-    const selectedServices = serviceSlots.filter((slot) => slot.serviceId && slot.targetVersion);
+    const isEnvVarsWf = newRel.workflowId === 'wf-env-vars';
+    const selectedServices = (isEnvVarsWf ? serviceSlots.slice(0, 1) : serviceSlots).filter(
+      (slot) => slot.serviceId && slot.targetVersion,
+    );
     if (!newRel.title.trim()) {
       const msg = 'Title is required.';
       setCreateReleaseErrors([msg]);
@@ -499,6 +484,12 @@ export function App() {
     }
     if (selectedServices.length === 0) {
       const msg = 'Please select at least one service and version.';
+      setCreateReleaseErrors([msg]);
+      notify(msg, true);
+      return;
+    }
+    if (isEnvVarsWf && selectedServices.length !== 1) {
+      const msg = 'Environment Variables Release allows exactly one service.';
       setCreateReleaseErrors([msg]);
       notify(msg, true);
       return;
@@ -515,16 +506,19 @@ export function App() {
         method: 'POST',
         body: JSON.stringify({
           systemId: newRel.systemId,
-          workflowId: workflows[0]?.id ?? 'wf-golden-path',
+          workflowId: newRel.workflowId,
           envKey: 'prod',
           title: newRel.title.trim(),
           description: newRel.description,
           ccTo: newRel.ccTo.trim(),
           services: selectedServices,
+          envChanges: isEnvVarsWf ? stagedEnvChanges : [],
         }),
       });
       setReleases((prev) => [created, ...prev.filter((r) => r.id !== created.id)]);
       setNewRel({ ...newRel, title: '', description: '', ccTo: '' });
+      setStagedEnvChanges([]);
+      setEditingEnvRow(null);
       setServiceSlots(Array.from({ length: 6 }, () => ({ serviceId: '', targetVersion: '' })));
       await refreshAll();
       navigate({ page: 'release-detail', key: created.releaseKey });
@@ -578,42 +572,6 @@ export function App() {
     }
   }
 
-  async function handleUpsertEnvVar(e: React.FormEvent) {
-    e.preventDefault();
-    try {
-      await apiRequest('/api/env-vars', {
-        method: 'POST',
-        body: JSON.stringify({
-          scope: cfgScope,
-          scopeId: cfgScopeId,
-          envKey: cfgEnvKey,
-          key: cfgKey.toUpperCase(),
-          value: cfgValue,
-          isSecret: cfgSecret,
-        }),
-      });
-      setCfgKey('');
-      setCfgValue('');
-      setCfgSecret(false);
-      await refreshAll();
-      const targetSvc = cfgScope === 'service' ? cfgScopeId : services.find((s) => s.systemId === cfgScopeId)?.id;
-      if (targetSvc) await loadResolvedEnv(targetSvc, cfgEnvKey);
-      notify('Environment variable saved');
-    } catch (err) {
-      notify(err instanceof Error ? err.message : 'Failed to save env var', true);
-    }
-  }
-
-  async function handleDeleteEnvVar(id: string) {
-    try {
-      await apiRequest(`/api/env-vars/${id}`, { method: 'DELETE' });
-      await refreshAll();
-      notify('Variable deleted');
-    } catch (err) {
-      notify(err instanceof Error ? err.message : 'Failed to delete env var', true);
-    }
-  }
-
   async function handleEvalRule() {
     try {
       const condition = JSON.parse(ruleInput);
@@ -654,7 +612,6 @@ export function App() {
     { key: 'releases', route: { page: 'releases' }, label: 'Releases', count: releases.length, visible: true },
     { key: 'statistics', route: { page: 'statistics' }, label: 'Statistics', visible: isLead },
     { key: 'catalog', route: { page: 'catalog' }, label: 'Service Catalog', count: services.length, visible: isLead },
-    { key: 'config', route: { page: 'config' }, label: 'Config & Secrets', count: envVars.length, visible: true },
     { key: 'workflows', route: { page: 'workflows' }, label: 'Workflows', count: workflows.length, visible: isAdmin },
     { key: 'governance', route: { page: 'audit' }, label: 'Audit & RBAC', count: auditLogs.length, visible: isAdmin },
   ];
@@ -1165,6 +1122,33 @@ export function App() {
                     </div>
 
                     <div className="field" style={{ marginTop: 14 }}>
+                      <label>Workflow</label>
+                      <select
+                        className="select"
+                        value={newRel.workflowId}
+                        onChange={(e) => {
+                          const nextWf = e.target.value;
+                          setNewRel({ ...newRel, workflowId: nextWf });
+                          setCreateReleaseErrors([]);
+                          setStagedEnvChanges([]);
+                          setEditingEnvRow(null);
+                          if (nextWf === 'wf-env-vars') {
+                            setServiceSlots((prev) => [
+                              prev[0] ?? { serviceId: '', targetVersion: '' },
+                              ...Array.from({ length: 5 }, () => ({ serviceId: '', targetVersion: '' })),
+                            ]);
+                          }
+                        }}
+                      >
+                        {workflows.map((wf) => (
+                          <option key={wf.id} value={wf.id}>
+                            {wf.name}
+                          </option>
+                        ))}
+                      </select>
+                    </div>
+
+                    <div className="field" style={{ marginTop: 14 }}>
                       <label>System</label>
                       <select
                         className="select"
@@ -1172,6 +1156,8 @@ export function App() {
                         onChange={(e) => {
                           const nextSystemId = e.target.value;
                           setNewRel({ ...newRel, systemId: nextSystemId });
+                          setStagedEnvChanges([]);
+                          setEditingEnvRow(null);
                           setServiceSlots(Array.from({ length: 6 }, () => ({ serviceId: '', targetVersion: '' })));
                         }}
                       >
@@ -1183,26 +1169,367 @@ export function App() {
                       </select>
                     </div>
 
-                    <div className="field" style={{ marginTop: 16 }}>
-                      <label>Services &amp; Versions (up to 6)</label>
-                      <div className="cascader-grid">
-                        {serviceSlots.map((slot, idx) => (
-                          <ServiceVersionCascader
-                            key={idx}
-                            index={idx}
-                            services={systemServices}
-                            serviceId={slot.serviceId}
-                            targetVersion={slot.targetVersion}
-                            tagsByService={tagsByService}
-                            loadingServiceId={loadingTagSvcId}
-                            onLoadTags={ensureServiceTags}
-                            onChange={(val) =>
-                              setServiceSlots((prev) => prev.map((item, i) => (i === idx ? val : item)))
-                            }
-                          />
-                        ))}
+                    {newRel.workflowId === 'wf-env-vars' ? (() => {
+                      const singleSlot = serviceSlots[0] ?? { serviceId: '', targetVersion: '' };
+                      const singleSvcId = singleSlot.serviceId;
+                      const stageChange = (change: EnvChangeItem) => {
+                        setStagedEnvChanges((prev) => {
+                          const rest = prev.filter(
+                            (c) => !(c.envKey === change.envKey && c.scope === change.scope && c.key === change.key),
+                          );
+                          return [...rest, change];
+                        });
+                      };
+                      const unstageChange = (envKey: 'staging' | 'prod', scope: 'system' | 'service', key: string) => {
+                        setStagedEnvChanges((prev) =>
+                          prev.filter((c) => !(c.envKey === envKey && c.scope === scope && c.key === key)),
+                        );
+                      };
+                      const renderEnvEditor = (envKey: 'staging' | 'prod', envLabel: string) => {
+                        const existingRows = envVars.filter(
+                          (ev) =>
+                            ev.envKey === envKey &&
+                            ((ev.scope === 'system' && ev.scopeId === newRel.systemId) ||
+                              (Boolean(singleSvcId) && ev.scope === 'service' && ev.scopeId === singleSvcId)),
+                        );
+                        const addedRows = stagedEnvChanges.filter(
+                          (c) =>
+                            c.envKey === envKey &&
+                            c.op === 'create' &&
+                            !existingRows.some((r) => r.scope === c.scope && r.key === c.key),
+                        );
+
+                        return (
+                          <div
+                            key={envKey}
+                            style={{
+                              marginTop: 14,
+                              padding: 14,
+                              borderRadius: 8,
+                              border: '1px solid var(--border)',
+                              background: 'var(--surface-muted)',
+                            }}
+                          >
+                            <div className="row" style={{ justifyContent: 'space-between', marginBottom: 10 }}>
+                              <strong style={{ fontSize: 14 }}>{envLabel} Environment Variables</strong>
+                              <span className="badge mono">{envKey}</span>
+                            </div>
+
+                            <div className="table-wrap" style={{ background: 'var(--surface)', borderRadius: 6 }}>
+                              <table>
+                                <thead>
+                                  <tr>
+                                    <th>Scope</th>
+                                    <th>Key</th>
+                                    <th>Value</th>
+                                    <th>Status</th>
+                                    <th style={{ width: 170 }}>Actions</th>
+                                  </tr>
+                                </thead>
+                                <tbody>
+                                  {existingRows.length === 0 && addedRows.length === 0 && (
+                                    <tr>
+                                      <td colSpan={5} className="muted" style={{ textAlign: 'center', padding: 14 }}>
+                                        No environment variables found for this environment.
+                                      </td>
+                                    </tr>
+                                  )}
+                                  {existingRows.map((ev) => {
+                                    const staged = stagedEnvChanges.find(
+                                      (c) => c.envKey === envKey && c.scope === ev.scope && c.key === ev.key,
+                                    );
+                                    const isEditing =
+                                      editingEnvRow?.envKey === envKey &&
+                                      editingEnvRow?.scope === ev.scope &&
+                                      editingEnvRow?.key === ev.key;
+                                    return (
+                                      <tr key={ev.id}>
+                                        <td><span className="badge">{ev.scope}</span></td>
+                                        <td className="mono"><strong>{ev.key}</strong></td>
+                                        <td className="mono">
+                                          {isEditing ? (
+                                            <div className="row" style={{ gap: 6 }}>
+                                              <input
+                                                className="input mono"
+                                                style={{ minWidth: 160 }}
+                                                value={editingEnvRow.value}
+                                                onChange={(e) => setEditingEnvRow({ ...editingEnvRow, value: e.target.value })}
+                                              />
+                                              <label className="row" style={{ gap: 4, fontSize: 12, cursor: 'pointer' }}>
+                                                <input
+                                                  type="checkbox"
+                                                  checked={editingEnvRow.isSecret}
+                                                  onChange={(e) => setEditingEnvRow({ ...editingEnvRow, isSecret: e.target.checked })}
+                                                />
+                                                Secret
+                                              </label>
+                                            </div>
+                                          ) : staged?.op === 'delete' ? (
+                                            <span className="muted" style={{ textDecoration: 'line-through' }}>{ev.value}</span>
+                                          ) : staged?.op === 'update' ? (
+                                            <span>
+                                              <span className="muted" style={{ textDecoration: 'line-through', marginRight: 6 }}>{ev.value}</span>
+                                              <strong>{staged.isSecret ? '********' : staged.value}</strong>
+                                            </span>
+                                          ) : (
+                                            ev.value
+                                          )}
+                                        </td>
+                                        <td>
+                                          {staged ? (
+                                            <span className={`badge ${staged.op === 'delete' ? 'badge-danger' : 'badge-primary'}`}>
+                                              {staged.op.toUpperCase()}
+                                            </span>
+                                          ) : (
+                                            <span className="muted" style={{ fontSize: 12 }}>unchanged</span>
+                                          )}
+                                        </td>
+                                        <td>
+                                          <div className="row" style={{ gap: 6 }}>
+                                            {isEditing ? (
+                                              <>
+                                                <button
+                                                  type="button"
+                                                  className="btn btn-primary btn-sm"
+                                                  onClick={() => {
+                                                    stageChange({
+                                                      envKey,
+                                                      scope: ev.scope,
+                                                      op: 'update',
+                                                      key: ev.key,
+                                                      value: editingEnvRow.value,
+                                                      isSecret: editingEnvRow.isSecret,
+                                                    });
+                                                    setEditingEnvRow(null);
+                                                  }}
+                                                >
+                                                  Save
+                                                </button>
+                                                <button type="button" className="btn btn-sm" onClick={() => setEditingEnvRow(null)}>
+                                                  Cancel
+                                                </button>
+                                              </>
+                                            ) : (
+                                              <>
+                                                <button
+                                                  type="button"
+                                                  className="btn btn-sm"
+                                                  onClick={() =>
+                                                    setEditingEnvRow({
+                                                      envKey,
+                                                      scope: ev.scope,
+                                                      key: ev.key,
+                                                      value: staged?.op === 'update' ? staged.value : (ev.isSecret ? '' : ev.value),
+                                                      isSecret: staged?.isSecret ?? ev.isSecret,
+                                                    })
+                                                  }
+                                                >
+                                                  Edit
+                                                </button>
+                                                {staged ? (
+                                                  <button
+                                                    type="button"
+                                                    className="btn btn-sm"
+                                                    onClick={() => unstageChange(envKey, ev.scope, ev.key)}
+                                                  >
+                                                    Undo
+                                                  </button>
+                                                ) : (
+                                                  <button
+                                                    type="button"
+                                                    className="btn btn-danger btn-sm"
+                                                    onClick={() =>
+                                                      stageChange({
+                                                        envKey,
+                                                        scope: ev.scope,
+                                                        op: 'delete',
+                                                        key: ev.key,
+                                                        value: '',
+                                                        isSecret: ev.isSecret,
+                                                      })
+                                                    }
+                                                  >
+                                                    Delete
+                                                  </button>
+                                                )}
+                                              </>
+                                            )}
+                                          </div>
+                                        </td>
+                                      </tr>
+                                    );
+                                  })}
+                                  {addedRows.map((ch) => (
+                                    <tr key={`new-${ch.envKey}-${ch.scope}-${ch.key}`}>
+                                      <td><span className="badge">{ch.scope}</span></td>
+                                      <td className="mono"><strong>{ch.key}</strong></td>
+                                      <td className="mono">{ch.isSecret ? '********' : ch.value}</td>
+                                      <td><span className="badge badge-success">CREATE</span></td>
+                                      <td>
+                                        <button
+                                          type="button"
+                                          className="btn btn-sm"
+                                          onClick={() => unstageChange(ch.envKey, ch.scope, ch.key)}
+                                        >
+                                          Remove
+                                        </button>
+                                      </td>
+                                    </tr>
+                                  ))}
+                                </tbody>
+                              </table>
+                            </div>
+
+                            <div className="row" style={{ gap: 8, marginTop: 10, flexWrap: 'wrap' }}>
+                              <select
+                                className="select"
+                                style={{ width: 120 }}
+                                value={envDraft.envKey === envKey ? envDraft.scope : 'service'}
+                                onChange={(e) =>
+                                  setEnvDraft({
+                                    envKey,
+                                    scope: e.target.value as 'system' | 'service',
+                                    key: envDraft.envKey === envKey ? envDraft.key : '',
+                                    value: envDraft.envKey === envKey ? envDraft.value : '',
+                                    isSecret: envDraft.envKey === envKey ? envDraft.isSecret : false,
+                                  })
+                                }
+                              >
+                                <option value="service">service</option>
+                                <option value="system">system</option>
+                              </select>
+                              <input
+                                className="input mono"
+                                style={{ width: 190 }}
+                                placeholder="NEW_VAR_KEY"
+                                value={envDraft.envKey === envKey ? envDraft.key : ''}
+                                onChange={(e) =>
+                                  setEnvDraft({
+                                    envKey,
+                                    scope: envDraft.envKey === envKey ? envDraft.scope : 'service',
+                                    key: e.target.value.toUpperCase().replace(/[^A-Z0-9_]/g, ''),
+                                    value: envDraft.envKey === envKey ? envDraft.value : '',
+                                    isSecret: envDraft.envKey === envKey ? envDraft.isSecret : false,
+                                  })
+                                }
+                              />
+                              <input
+                                className="input mono"
+                                style={{ flex: 1, minWidth: 180 }}
+                                placeholder="value"
+                                value={envDraft.envKey === envKey ? envDraft.value : ''}
+                                onChange={(e) =>
+                                  setEnvDraft({
+                                    envKey,
+                                    scope: envDraft.envKey === envKey ? envDraft.scope : 'service',
+                                    key: envDraft.envKey === envKey ? envDraft.key : '',
+                                    value: e.target.value,
+                                    isSecret: envDraft.envKey === envKey ? envDraft.isSecret : false,
+                                  })
+                                }
+                              />
+                              <label className="row" style={{ gap: 4, fontSize: 12, cursor: 'pointer' }}>
+                                <input
+                                  type="checkbox"
+                                  checked={envDraft.envKey === envKey ? envDraft.isSecret : false}
+                                  onChange={(e) =>
+                                    setEnvDraft({
+                                      envKey,
+                                      scope: envDraft.envKey === envKey ? envDraft.scope : 'service',
+                                      key: envDraft.envKey === envKey ? envDraft.key : '',
+                                      value: envDraft.envKey === envKey ? envDraft.value : '',
+                                      isSecret: e.target.checked,
+                                    })
+                                  }
+                                />
+                                Secret
+                              </label>
+                              <button
+                                type="button"
+                                className="btn btn-primary btn-sm"
+                                onClick={() => {
+                                  if (envDraft.envKey !== envKey || !envDraft.key.trim()) {
+                                    notify('Enter a variable key first', true);
+                                    return;
+                                  }
+                                  if (envDraft.scope === 'service' && !singleSvcId) {
+                                    notify('Select a service first before adding a service variable', true);
+                                    return;
+                                  }
+                                  const key = envDraft.key.trim().toUpperCase();
+                                  const exists = envVars.some(
+                                    (ev) =>
+                                      ev.envKey === envKey &&
+                                      ev.scope === envDraft.scope &&
+                                      ev.key === key &&
+                                      (ev.scope === 'system' ? ev.scopeId === newRel.systemId : ev.scopeId === singleSvcId),
+                                  );
+                                  stageChange({
+                                    envKey,
+                                    scope: envDraft.scope,
+                                    op: exists ? 'update' : 'create',
+                                    key,
+                                    value: envDraft.value,
+                                    isSecret: envDraft.isSecret,
+                                  });
+                                  setEnvDraft({ envKey, scope: envDraft.scope, key: '', value: '', isSecret: false });
+                                }}
+                              >
+                                + Add Variable
+                              </button>
+                            </div>
+                          </div>
+                        );
+                      };
+
+                      return (
+                        <div className="field" style={{ marginTop: 16 }}>
+                          <label>Service &amp; Version (single service only)</label>
+                          <div style={{ maxWidth: 520 }}>
+                            <ServiceVersionCascader
+                              index={0}
+                              services={systemServices}
+                              serviceId={singleSlot.serviceId}
+                              targetVersion={singleSlot.targetVersion}
+                              tagsByService={tagsByService}
+                              loadingServiceId={loadingTagSvcId}
+                              onLoadTags={ensureServiceTags}
+                              onChange={(val) => {
+                                setServiceSlots([
+                                  val,
+                                  ...Array.from({ length: 5 }, () => ({ serviceId: '', targetVersion: '' })),
+                                ]);
+                                setStagedEnvChanges([]);
+                                setEditingEnvRow(null);
+                              }}
+                            />
+                          </div>
+                          {renderEnvEditor('staging', 'Staging')}
+                          {renderEnvEditor('prod', 'Production')}
+                        </div>
+                      );
+                    })() : (
+                      <div className="field" style={{ marginTop: 16 }}>
+                        <label>Services &amp; Versions (up to 6)</label>
+                        <div className="cascader-grid">
+                          {serviceSlots.map((slot, idx) => (
+                            <ServiceVersionCascader
+                              key={idx}
+                              index={idx}
+                              services={systemServices}
+                              serviceId={slot.serviceId}
+                              targetVersion={slot.targetVersion}
+                              tagsByService={tagsByService}
+                              loadingServiceId={loadingTagSvcId}
+                              onLoadTags={ensureServiceTags}
+                              onChange={(val) =>
+                                setServiceSlots((prev) => prev.map((item, i) => (i === idx ? val : item)))
+                              }
+                            />
+                          ))}
+                        </div>
                       </div>
-                    </div>
+                    )}
 
                     <div className="field" style={{ marginTop: 16 }}>
                       <label>CC To (optional)</label>
@@ -1330,6 +1657,53 @@ export function App() {
                               </table>
                             </div>
                           </div>
+
+                          {(selectedRelease.workflowId === 'wf-env-vars' || (selectedRelease.envChanges?.length ?? 0) > 0) && (
+                            <div className="card">
+                              <h3 className="card-title" style={{ marginBottom: 12 }}>Environment Variable Changes</h3>
+                              {(['staging', 'prod'] as const).map((envKey) => {
+                                const list = (selectedRelease.envChanges ?? []).filter((c) => c.envKey === envKey);
+                                return (
+                                  <div key={envKey} style={{ marginBottom: envKey === 'staging' ? 14 : 0 }}>
+                                    <div className="row" style={{ marginBottom: 6 }}>
+                                      <strong style={{ fontSize: 13 }}>{envKey === 'staging' ? 'Staging' : 'Production'}</strong>
+                                      <span className="badge mono">{list.length}</span>
+                                    </div>
+                                    {list.length === 0 ? (
+                                      <div className="muted" style={{ fontSize: 12 }}>No variable changes for {envKey}.</div>
+                                    ) : (
+                                      <div className="table-wrap">
+                                        <table>
+                                          <thead>
+                                            <tr>
+                                              <th>Scope</th>
+                                              <th>Operation</th>
+                                              <th>Key</th>
+                                              <th>Value</th>
+                                            </tr>
+                                          </thead>
+                                          <tbody>
+                                            {list.map((ch, idx) => (
+                                              <tr key={`${envKey}-${ch.scope}-${ch.key}-${idx}`}>
+                                                <td><span className="badge">{ch.scope}</span></td>
+                                                <td>
+                                                  <span className={`badge ${ch.op === 'delete' ? 'badge-danger' : ch.op === 'create' ? 'badge-success' : 'badge-primary'}`}>
+                                                    {ch.op.toUpperCase()}
+                                                  </span>
+                                                </td>
+                                                <td className="mono"><strong>{ch.key}</strong></td>
+                                                <td className="mono">{ch.op === 'delete' ? '—' : ch.isSecret ? '********' : ch.value}</td>
+                                              </tr>
+                                            ))}
+                                          </tbody>
+                                        </table>
+                                      </div>
+                                    )}
+                                  </div>
+                                );
+                              })}
+                            </div>
+                          )}
 
                           <div className="card">
                             <h3 className="card-title" style={{ marginBottom: 12 }}>Deployment Runs</h3>
@@ -1650,168 +2024,6 @@ export function App() {
               </div>
             );
           })()}
-
-          {tab === 'config' && (
-            <>
-              <div className="card">
-                <div className="card-header">
-                  <h2 className="card-title">Add / Update Environment Variable</h2>
-                  <button type="button" className="btn btn-sm" onClick={copyCurrentUrl}>Copy Link</button>
-                </div>
-                <form className="form-grid" onSubmit={handleUpsertEnvVar}>
-                  <div className="field">
-                    <label>Scope</label>
-                    <select
-                      className="select"
-                      value={cfgScope}
-                      onChange={(e) => {
-                        const s = e.target.value as 'system' | 'service';
-                        const nextId = s === 'system' ? (systems[0]?.id ?? '') : (services[0]?.id ?? '');
-                        setCfgScope(s);
-                        setCfgScopeId(nextId);
-                        if (nextId) {
-                          navigate({ page: 'config-detail', scope: s, scopeId: nextId, envKey: cfgEnvKey }, true);
-                        }
-                      }}
-                    >
-                      <option value="system">system (default)</option>
-                      <option value="service">service (override)</option>
-                    </select>
-                  </div>
-                  <div className="field">
-                    <label>Target</label>
-                    <select
-                      className="select"
-                      value={cfgScopeId}
-                      onChange={(e) => {
-                        const nextId = e.target.value;
-                        setCfgScopeId(nextId);
-                        navigate({ page: 'config-detail', scope: cfgScope, scopeId: nextId, envKey: cfgEnvKey }, true);
-                        if (cfgScope === 'service') loadResolvedEnv(nextId, cfgEnvKey);
-                      }}
-                    >
-                      {(cfgScope === 'system' ? systems : services).map((item) => (
-                        <option key={item.id} value={item.id}>{item.name}</option>
-                      ))}
-                    </select>
-                  </div>
-                  <div className="field">
-                    <label>Environment</label>
-                    <select
-                      className="select"
-                      value={cfgEnvKey}
-                      onChange={(e) => {
-                        const nextEnv = e.target.value;
-                        setCfgEnvKey(nextEnv);
-                        navigate({ page: 'config-detail', scope: cfgScope, scopeId: cfgScopeId, envKey: nextEnv }, true);
-                        if (cfgScope === 'service') loadResolvedEnv(cfgScopeId, nextEnv);
-                      }}
-                    >
-                      {environments.map((ev) => <option key={ev.key} value={ev.key}>{ev.key}</option>)}
-                    </select>
-                  </div>
-                  <div className="field">
-                    <label>KEY</label>
-                    <input className="input mono" placeholder="LOG_LEVEL" value={cfgKey} onChange={(e) => setCfgKey(e.target.value.toUpperCase())} required />
-                  </div>
-                  <div className="field">
-                    <label>Value</label>
-                    <input className="input mono" placeholder="info" value={cfgValue} onChange={(e) => setCfgValue(e.target.value)} required />
-                  </div>
-                  <div className="field">
-                    <label className="row" style={{ cursor: 'pointer', paddingBottom: 8 }}>
-                      <input type="checkbox" checked={cfgSecret} onChange={(e) => setCfgSecret(e.target.checked)} />
-                      <span>Secret (masked)</span>
-                    </label>
-                  </div>
-                  <button type="submit" className="btn btn-primary">Save Variable</button>
-                </form>
-              </div>
-
-              <div className="grid-2">
-                <div className="card">
-                  <div className="card-header">
-                    <h2 className="card-title">Stored Variables</h2>
-                  </div>
-                  <div className="table-wrap">
-                    <table>
-                      <thead>
-                        <tr>
-                          <th>Key</th>
-                          <th>Value</th>
-                          <th>Scope</th>
-                          <th>Env</th>
-                          <th />
-                        </tr>
-                      </thead>
-                      <tbody>
-                        {envVars.map((ev) => (
-                          <tr
-                            key={ev.id}
-                            className="ticket-row"
-                            onClick={() => navigate({ page: 'config-detail', scope: ev.scope, scopeId: ev.scopeId, envKey: ev.envKey })}
-                          >
-                            <td className="mono">{ev.key}</td>
-                            <td className="mono">{ev.value}</td>
-                            <td><span className="badge">{ev.scope}</span></td>
-                            <td>{ev.envKey}</td>
-                            <td onClick={(e) => e.stopPropagation()}>
-                              <button type="button" className="btn btn-sm btn-danger" onClick={() => handleDeleteEnvVar(ev.id)}>Delete</button>
-                            </td>
-                          </tr>
-                        ))}
-                      </tbody>
-                    </table>
-                  </div>
-                </div>
-
-                <div className="card">
-                  <div className="card-header">
-                    <h2 className="card-title">Resolved Inheritance Preview</h2>
-                    <div className="row">
-                      <select
-                        className="select"
-                        style={{ width: 'auto' }}
-                        value={cfgScope === 'service' ? cfgScopeId : (services[0]?.id ?? '')}
-                        onChange={(e) => {
-                          const svcId = e.target.value;
-                          navigate({ page: 'config-detail', scope: 'service', scopeId: svcId, envKey: cfgEnvKey });
-                          loadResolvedEnv(svcId, cfgEnvKey);
-                        }}
-                      >
-                        {services.map((s) => <option key={s.id} value={s.id}>{s.slug}</option>)}
-                      </select>
-                      <span className="badge">{cfgEnvKey}</span>
-                    </div>
-                  </div>
-                  <div className="table-wrap">
-                    <table>
-                      <thead>
-                        <tr>
-                          <th>Key</th>
-                          <th>Effective Value</th>
-                          <th>Source</th>
-                        </tr>
-                      </thead>
-                      <tbody>
-                        {resolvedEnv.map((v) => (
-                          <tr key={v.key}>
-                            <td className="mono">{v.key}</td>
-                            <td className="mono">{v.value}</td>
-                            <td>
-                              <span className={`badge ${v.source === 'service' ? 'badge-primary' : ''}`}>
-                                {v.source === 'service' ? 'service override' : 'system inherited'}
-                              </span>
-                            </td>
-                          </tr>
-                        ))}
-                      </tbody>
-                    </table>
-                  </div>
-                </div>
-              </div>
-            </>
-          )}
 
           {tab === 'workflows' && canAccessTab('workflows') && (
             <>

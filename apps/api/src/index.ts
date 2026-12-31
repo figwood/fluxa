@@ -26,10 +26,12 @@ import {
   updateSystemSchema,
   upsertEnvVarSchema,
   type ConflictCheckConfig,
+  type EnvChangeInput,
   type RuleAction,
   type RuleCondition,
   type RuleContext,
 } from '@fluxa/shared';
+import { createSeedData } from '@fluxa/db';
 import {
   ConsoleNotifierProvider,
   GitHubRepoProvider,
@@ -125,6 +127,18 @@ export function createApp(options?: CreateAppOptions) {
           Object.assign(store.state, fresh.state);
           lastD1Version = fresh.updatedAt;
         }
+      }
+    }
+
+    // Ensure new built-in wf-env-vars workflow exists even on previously seeded D1 app_state
+    if (!store.state.workflows.some((w) => w.id === 'wf-env-vars')) {
+      const seed = createSeedData();
+      const wf = seed.workflows.find((w) => w.id === 'wf-env-vars');
+      if (wf) {
+        store.state.workflows.push(wf);
+        store.state.workflowStatuses.push(...seed.workflowStatuses.filter((s) => s.workflowId === 'wf-env-vars'));
+        store.state.workflowTransitions.push(...seed.workflowTransitions.filter((t) => t.workflowId === 'wf-env-vars'));
+        await store.persist();
       }
     }
 
@@ -1482,6 +1496,7 @@ export function createApp(options?: CreateAppOptions) {
     return {
       ...release,
       ccTo: release.ccTo ?? '',
+      envChanges: safeJsonParse<EnvChangeInput[]>(release.envChangesJson, []),
       reporterName: reporterUser?.displayName ?? release.reporterEmail,
       assigneeName: assigneeUser?.displayName ?? release.assigneeEmail ?? null,
       systemName: system?.name ?? release.systemId,
@@ -1549,12 +1564,23 @@ export function createApp(options?: CreateAppOptions) {
     if (!rel) return c.json({ error: 'Release not found' }, 404);
     const parsed = updateReleaseSchema.safeParse(await c.req.json());
     if (!parsed.success) return c.json({ error: 'Invalid payload', issues: parsed.error.issues }, 400);
-    const before = { title: rel.title, description: rel.description, ccTo: rel.ccTo ?? '' };
+    const before = {
+      title: rel.title,
+      description: rel.description,
+      ccTo: rel.ccTo ?? '',
+      envChangesCount: safeJsonParse<EnvChangeInput[]>(rel.envChangesJson, []).length,
+    };
     if (parsed.data.title !== undefined) rel.title = parsed.data.title;
     if (parsed.data.description !== undefined) rel.description = parsed.data.description;
     if (parsed.data.ccTo !== undefined) rel.ccTo = parsed.data.ccTo;
+    if (parsed.data.envChanges !== undefined) rel.envChangesJson = JSON.stringify(parsed.data.envChanges);
     rel.updatedAt = Date.now();
-    const after = { title: rel.title, description: rel.description, ccTo: rel.ccTo ?? '' };
+    const after = {
+      title: rel.title,
+      description: rel.description,
+      ccTo: rel.ccTo ?? '',
+      envChangesCount: safeJsonParse<EnvChangeInput[]>(rel.envChangesJson, []).length,
+    };
     store.recordAudit({
       entityType: 'release',
       entityId: rel.id,
@@ -1585,6 +1611,10 @@ export function createApp(options?: CreateAppOptions) {
       return c.json({ error: 'Forbidden: requires release:create permission' }, 403);
     }
 
+    if (wf.id === 'wf-env-vars' && parsed.data.services.length !== 1) {
+      return c.json({ error: 'Environment Variables Release must select exactly one service.' }, 400);
+    }
+
     const wfConfig = normalizeConflictConfig(safeJsonParse<Partial<ConflictCheckConfig>>(wf.conflictRulesJson, {}));
     if (wfConfig.noDuplicateServices) {
       const seen = new Set<string>();
@@ -1613,6 +1643,7 @@ export function createApp(options?: CreateAppOptions) {
       title: parsed.data.title,
       description: parsed.data.description,
       ccTo: parsed.data.ccTo ?? '',
+      envChangesJson: JSON.stringify(parsed.data.envChanges ?? []),
       statusKey: wf.startStatusKey,
       reporterEmail: actor.email,
       assigneeEmail: sys.ownerEmail,
@@ -1789,8 +1820,51 @@ export function createApp(options?: CreateAppOptions) {
         executedActions.push(`notify:${action.channel}`);
       } else if (action.type === 'deploy' && !didDeploy) {
         didDeploy = true;
+        const targetEnv = action.env ?? rel.envKey;
+        if (rel.workflowId === 'wf-env-vars') {
+          const allChanges = safeJsonParse<EnvChangeInput[]>(rel.envChangesJson, []);
+          const envScopedChanges = allChanges.filter((ch) => ch.envKey === targetEnv);
+          const singleServiceId = releaseItems[0]?.serviceId ?? '';
+          for (const ch of envScopedChanges) {
+            const scopeId = ch.scope === 'system' ? rel.systemId : singleServiceId;
+            if (!scopeId) continue;
+            const existingIdx = store.state.envVars.findIndex(
+              (ev) => ev.scope === ch.scope && ev.scopeId === scopeId && ev.envKey === ch.envKey && ev.key === ch.key,
+            );
+            if (ch.op === 'delete') {
+              if (existingIdx !== -1) {
+                store.state.envVars.splice(existingIdx, 1);
+                executedActions.push(`env:delete:${ch.envKey}:${ch.key}`);
+              }
+            } else {
+              const encrypted = await store.encryptValue(ch.value);
+              const nowTs = Date.now();
+              if (existingIdx !== -1) {
+                const ev = store.state.envVars[existingIdx]!;
+                ev.valueEncrypted = encrypted;
+                ev.isSecret = ch.isSecret;
+                ev.updatedBy = actor.email;
+                ev.updatedAt = nowTs;
+                executedActions.push(`env:update:${ch.envKey}:${ch.key}`);
+              } else {
+                store.state.envVars.push({
+                  id: crypto.randomUUID(),
+                  scope: ch.scope,
+                  scopeId,
+                  envKey: ch.envKey,
+                  key: ch.key,
+                  valueEncrypted: encrypted,
+                  isSecret: ch.isSecret,
+                  updatedBy: actor.email,
+                  updatedAt: nowTs,
+                });
+                executedActions.push(`env:create:${ch.envKey}:${ch.key}`);
+              }
+            }
+          }
+        }
         for (const item of releaseItems) {
-          await executeItemDeploy(store, rel.id, item.serviceId, action.env ?? rel.envKey, item.targetVersion, actor.email, false);
+          await executeItemDeploy(store, rel.id, item.serviceId, targetEnv, item.targetVersion, actor.email, false);
         }
         executedActions.push('deploy');
       } else if (action.type === 'rollback' && !didRollback) {

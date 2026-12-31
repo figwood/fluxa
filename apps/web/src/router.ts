@@ -4,8 +4,6 @@ export type AppRoute =
   | { page: 'release-detail'; key: string }
   | { page: 'statistics' }
   | { page: 'catalog' }
-  | { page: 'config' }
-  | { page: 'config-detail'; scope: 'system' | 'service'; scopeId: string; envKey: string }
   | { page: 'workflows' }
   | { page: 'audit' };
 
@@ -27,17 +25,6 @@ export function parseRoute(pathname: string): AppRoute {
   }
   if (parts[0] === 'catalog') {
     return { page: 'catalog' };
-  }
-  if (parts[0] === 'config') {
-    if (parts[1] && (parts[1] === 'system' || parts[1] === 'service') && parts[2] && parts[3]) {
-      return {
-        page: 'config-detail',
-        scope: parts[1],
-        scopeId: decodeURIComponent(parts[2]),
-        envKey: decodeURIComponent(parts[3]),
-      };
-    }
-    return { page: 'config' };
   }
   if (parts[0] === 'workflows') {
     return { page: 'workflows' };
@@ -61,10 +48,6 @@ export function routeToPath(route: AppRoute): string {
       return '/statistics';
     case 'catalog':
       return '/catalog';
-    case 'config':
-      return '/config';
-    case 'config-detail':
-      return `/config/${route.scope}/${encodeURIComponent(route.scopeId)}/${encodeURIComponent(route.envKey)}`;
     case 'workflows':
       return '/workflows';
     case 'audit':

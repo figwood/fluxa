@@ -1836,6 +1836,8 @@ export function createApp(options?: CreateAppOptions) {
 
     const executedActions: string[] = [];
 
+    let effectiveTransition = transition;
+
     if (transition.toStatusKey === 'conflict_check') {
       const check = runReleaseConflictCheck(store, rel);
       executedActions.push(check.passed ? 'conflict_check:passed' : `conflict_check:failed(${check.issues.length})`);
@@ -1878,11 +1880,30 @@ export function createApp(options?: CreateAppOptions) {
           conflictCheck: check,
         });
       }
+
+      // Auto-advance past conflict_check to the next forward status (e.g. staging_deploying)
+      const nextForward = store.state.workflowTransitions
+        .filter((t) => t.workflowId === rel.workflowId)
+        .filter((t) =>
+          t.fromStatusKey
+            .split(',')
+            .map((s) => s.trim())
+            .includes('conflict_check'),
+        )
+        .filter((t) => t.toStatusKey !== 'conflict' && t.toStatusKey !== 'terminated' && t.transitionKey !== 'terminate')
+        .sort((a, b) => a.displayOrder - b.displayOrder)[0];
+
+      if (nextForward) {
+        rel.statusKey = nextForward.toStatusKey;
+        rel.updatedAt = Date.now();
+        effectiveTransition = nextForward;
+        executedActions.push(`auto_transition:${nextForward.transitionKey}`);
+      }
     }
 
-    const actions = safeJsonParse<RuleAction[]>(transition.actionsJson, []);
+    const actions = safeJsonParse<RuleAction[]>(effectiveTransition.actionsJson, []);
     const targetStatus = store.state.workflowStatuses.find(
-      (s) => s.workflowId === rel.workflowId && s.statusKey === transition.toStatusKey,
+      (s) => s.workflowId === rel.workflowId && s.statusKey === rel.statusKey,
     );
     const onEnterActions = safeJsonParse<RuleAction[]>(targetStatus?.onEnterActionsJson, []);
     const allActions = [...actions, ...onEnterActions];

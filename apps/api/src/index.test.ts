@@ -145,7 +145,7 @@ describe('fluxa-api end-to-end IDP flows', () => {
     expect(created.items[0]).toHaveProperty('prodPrevVersion');
     expect(created.history.some((h) => h.action === 'release:create')).toBe(true);
 
-    // Dev clicks Start -> enters conflict_check and passes conflict detection
+    // Dev clicks Start -> conflict detection passes and auto-advances to staging_deploying
     const startStep = await app.request(`/api/releases/${created.id}/transition`, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${devToken}` },
@@ -153,15 +153,7 @@ describe('fluxa-api end-to-end IDP flows', () => {
     });
     expect(startStep.status).toBe(200);
     const startData = (await startStep.json()) as { release: { statusKey: string } };
-    expect(startData.release.statusKey).toBe('conflict_check');
-
-    // Dev deploys to staging
-    const stagingRes = await app.request(`/api/releases/${created.id}/transition`, {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${devToken}` },
-      body: JSON.stringify({ transitionKey: 'deploy_staging' }),
-    });
-    expect(stagingRes.status).toBe(200);
+    expect(startData.release.statusKey).toBe('staging_deploying');
 
     // Dev submits for QA
     const submitQa = await app.request(`/api/releases/${created.id}/transition`, {
@@ -455,7 +447,7 @@ describe('fluxa-api end-to-end IDP flows', () => {
     const rel = (await createdRes.json()) as { id: string; envChanges: unknown[] };
     expect(rel.envChanges.length).toBe(2);
 
-    // Start -> conflict_check passes
+    // Start -> conflict detection passes, auto-advances to staging_deploying and applies staging FEATURE_FLAG_X
     const startRes = await app.request(`/api/releases/${rel.id}/transition`, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${devToken}` },
@@ -463,15 +455,7 @@ describe('fluxa-api end-to-end IDP flows', () => {
     });
     expect(startRes.status).toBe(200);
     const startData = (await startRes.json()) as { release: { statusKey: string } };
-    expect(startData.release.statusKey).toBe('conflict_check');
-
-    // Deploy staging -> applies staging FEATURE_FLAG_X
-    const stg = await app.request(`/api/releases/${rel.id}/transition`, {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${devToken}` },
-      body: JSON.stringify({ transitionKey: 'deploy_staging' }),
-    });
-    expect(stg.status).toBe(200);
+    expect(startData.release.statusKey).toBe('staging_deploying');
 
     const stgEnvRes = await app.request('/api/services/svc-ledger-worker/resolved-env?envKey=staging');
     const stgEnv = (await stgEnvRes.json()) as { vars: Array<{ key: string; value: string }> };
@@ -611,6 +595,6 @@ describe('fluxa-api end-to-end IDP flows', () => {
     });
     expect(laterStart.status).toBe(200);
     const laterData = (await laterStart.json()) as { release: { statusKey: string } };
-    expect(laterData.release.statusKey).toBe('conflict_check');
+    expect(laterData.release.statusKey).toBe('staging_deploying');
   });
 });

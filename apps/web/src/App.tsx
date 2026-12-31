@@ -4,8 +4,9 @@ import { parseRoute, pushRoute, type AppRoute } from './router';
 import { WorkflowEditor, type WorkflowData } from './WorkflowEditor';
 import { ServiceVersionCascader } from './Cascader';
 import { SetupWizard } from './SetupWizard';
+import { ReleaseCalendarPage, type ReleaseCalendarResponse } from './ReleaseCalendarPage';
 
-type TabKey = 'statistics' | 'catalog' | 'releases' | 'workflows' | 'governance';
+type TabKey = 'statistics' | 'catalog' | 'releases' | 'calendar' | 'workflows' | 'governance';
 
 interface EnvChangeItem {
   envKey: 'staging' | 'prod';
@@ -164,6 +165,18 @@ interface ReleaseItem {
     }>;
     checkedAt: number;
   };
+  windowCheck?: {
+    allowed: boolean;
+    reason: string;
+    dateKey: string;
+    localTime: string;
+    localDateTime: string;
+    timezone: string;
+    startTime: string;
+    endTime: string;
+    nextAllowedStartLocal: string | null;
+    currentWindowEndLocal: string | null;
+  } | null;
   history?: Array<{
     id: string;
     action: string;
@@ -258,8 +271,8 @@ interface DashboardSummary {
 
 function statusBadgeClass(status: string) {
   if (['released', 'succeeded', 'healthy', 'approved'].includes(status)) return 'badge badge-success';
-  if (['pending_approval', 'deploying', 'running'].includes(status)) return 'badge badge-warning';
-  if (['failed', 'rejected', 'rolled_back', 'degraded'].includes(status)) return 'badge badge-danger';
+  if (['pending_approval', 'deploying', 'running', 'window_check'].includes(status)) return 'badge badge-warning';
+  if (['failed', 'rejected', 'rolled_back', 'degraded', 'window_blocked'].includes(status)) return 'badge badge-danger';
   return 'badge badge-primary';
 }
 
@@ -398,6 +411,7 @@ export function App() {
   const [releaseFilterDraft, setReleaseFilterDraft] = useState<ReleaseFilterCriteria>(EMPTY_RELEASE_FILTER);
   const [showFilterModal, setShowFilterModal] = useState(false);
   const [artifactView, setArtifactView] = useState<{ title: string; body: string } | null>(null);
+  const [releaseCalendar, setReleaseCalendar] = useState<ReleaseCalendarResponse | null>(null);
 
   const [ruleInput, setRuleInput] = useState(
     JSON.stringify({ all: [{ inSystemRole: 'tech_leader' }, { neq: ['$operator', '$reporter'] }] }, null, 2),
@@ -423,6 +437,8 @@ export function App() {
         setTab('releases');
         setReleaseView('detail');
         setSelectedReleaseId(route.key);
+      } else if (route.page === 'calendar') {
+        setTab('calendar');
       } else if (route.page === 'statistics') {
         setTab('statistics');
       } else if (route.page === 'catalog') {
@@ -458,7 +474,7 @@ export function App() {
 
   const refreshAll = useCallback(async (overrideRange?: '7d' | '30d') => {
     const activeRange = overrideRange ?? statsRange;
-    const [sum, sys, env, svc, ev, wf, rel, aud, rl, ng, nt] = await Promise.all([
+    const [sum, sys, env, svc, ev, wf, rel, aud, rl, ng, nt, cal] = await Promise.all([
       apiRequest<DashboardSummary>(`/api/dashboard/summary?range=${activeRange}`),
       apiRequest<{ systems: SystemItem[] }>('/api/systems'),
       apiRequest<{ environments: EnvItem[] }>('/api/environments'),
@@ -470,6 +486,7 @@ export function App() {
       apiRequest<{ roles: RoleItem[] }>('/api/roles'),
       apiRequest<{ notifyGroups: NotifyGroupItem[] }>('/api/notify-groups'),
       apiRequest<{ notifications: Array<{ id: string; title: string; body: string; createdAt: number }> }>('/api/notifications'),
+      apiRequest<ReleaseCalendarResponse>('/api/calendar'),
     ]);
     setSummary(sum);
     setSystems(sys.systems);
@@ -483,6 +500,7 @@ export function App() {
     setRoles(rl.roles);
     setNotifyGroups(ng.notifyGroups);
     setNotifications(nt.notifications);
+    setReleaseCalendar(cal);
   }, [statsRange]);
 
   useEffect(() => {
@@ -1192,6 +1210,7 @@ export function App() {
 
   const navItems: Array<{ key: TabKey; route: AppRoute; label: string; count?: number; visible: boolean }> = [
     { key: 'releases', route: { page: 'releases' }, label: 'Releases', count: releases.length, visible: true },
+    { key: 'calendar', route: { page: 'calendar' }, label: 'Release Calendar', visible: true },
     { key: 'statistics', route: { page: 'statistics' }, label: 'Statistics', visible: isLead },
     { key: 'catalog', route: { page: 'catalog' }, label: 'Service Catalog', count: services.length, visible: isLead },
     { key: 'workflows', route: { page: 'workflows' }, label: 'Workflows', count: workflows.length, visible: isAdmin },
@@ -3424,6 +3443,42 @@ export function App() {
                             )}
                           </div>
                         )}
+
+                        {selectedRelease.windowCheck &&
+                          (selectedRelease.statusKey === 'window_blocked' || selectedRelease.statusKey === 'window_check') && (
+                          <div
+                            style={{
+                              marginTop: 12,
+                              padding: 10,
+                              borderRadius: 8,
+                              background: selectedRelease.windowCheck.allowed ? '#f0fdf4' : '#fef2f2',
+                              border: `1px solid ${selectedRelease.windowCheck.allowed ? '#86efac' : '#fecaca'}`,
+                              fontSize: 12,
+                            }}
+                          >
+                            <strong style={{ color: selectedRelease.windowCheck.allowed ? '#166534' : '#991b1b' }}>
+                              {selectedRelease.windowCheck.allowed
+                                ? 'Release Window: Open'
+                                : 'Blocked: Outside Release Window'}
+                            </strong>
+                            <div style={{ marginTop: 4, color: selectedRelease.windowCheck.allowed ? '#14532d' : '#7f1d1d', lineHeight: 1.5 }}>
+                              <div>{selectedRelease.windowCheck.reason}</div>
+                              {!selectedRelease.windowCheck.allowed && selectedRelease.windowCheck.nextAllowedStartLocal && (
+                                <div style={{ marginTop: 4 }}>
+                                  Next allowed window:{' '}
+                                  <strong className="mono">
+                                    {selectedRelease.windowCheck.nextAllowedStartLocal} {selectedRelease.windowCheck.timezone}
+                                  </strong>
+                                </div>
+                              )}
+                              {selectedRelease.statusKey === 'window_blocked' && (
+                                <div style={{ marginTop: 4 }}>
+                                  Use <strong>Retry Window Check</strong> once inside the window, or an <strong>admin</strong> can trigger <strong>Emergency Deploy Prod</strong> for urgent releases.
+                                </div>
+                              )}
+                            </div>
+                          </div>
+                        )}
                       </div>
                     </div>
                   </div>
@@ -3445,6 +3500,52 @@ export function App() {
 
             return (
               <>
+                {releaseCalendar && (
+                  <div
+                    className={`release-window-banner ${releaseCalendar.status.allowed ? 'is-allowed' : 'is-blocked'}`}
+                  >
+                    <div className="row" style={{ gap: 10, alignItems: 'center', flexWrap: 'wrap' }}>
+                      <span
+                        className={`release-window-dot ${releaseCalendar.status.allowed ? 'is-allowed' : 'is-blocked'}`}
+                      />
+                      <div>
+                        <strong>
+                          {releaseCalendar.status.allowed
+                            ? '当前可以发版 (Release Window Open)'
+                            : '当前不能发版 (Release Window Closed)'}
+                        </strong>
+                        <div style={{ fontSize: 12, marginTop: 2, opacity: 0.9 }}>
+                          {releaseCalendar.status.allowed ? (
+                            <>
+                              当前窗口结束时间：
+                              <strong className="mono">
+                                {releaseCalendar.status.currentWindowEndLocal} {releaseCalendar.status.timezone}
+                              </strong>
+                            </>
+                          ) : (
+                            <>
+                              最近可发版时间：
+                              <strong className="mono">
+                                {releaseCalendar.status.nextAllowedStartLocal
+                                  ? `${releaseCalendar.status.nextAllowedStartLocal} ${releaseCalendar.status.timezone}`
+                                  : '暂无可用窗口'}
+                              </strong>
+                              {' · '}
+                              <span>{releaseCalendar.status.reason}</span>
+                            </>
+                          )}
+                        </div>
+                      </div>
+                    </div>
+                    <button
+                      type="button"
+                      className="btn btn-sm"
+                      onClick={() => navigate({ page: 'calendar' })}
+                    >
+                      查看发布日历
+                    </button>
+                  </div>
+                )}
                 <div className="card">
                   <div className="card-header">
                     <div className="row" style={{ gap: 8 }}>
@@ -3640,6 +3741,8 @@ export function App() {
                           <option value="qa_review">qa_review</option>
                           <option value="pending_approval">pending_approval</option>
                           <option value="approved">approved</option>
+                          <option value="window_check">window_check</option>
+                          <option value="window_blocked">window_blocked</option>
                           <option value="deploying">deploying</option>
                           <option value="released">released</option>
                           <option value="rolled_back">rolled_back</option>
@@ -3789,6 +3892,14 @@ export function App() {
               </>
             );
           })()}
+
+          {tab === 'calendar' && releaseCalendar && (
+            <ReleaseCalendarPage
+              calendar={releaseCalendar}
+              onUpdated={(next) => setReleaseCalendar(next)}
+              onNotify={notify}
+            />
+          )}
 
           {tab === 'workflows' && canAccessTab('workflows') && (() => {
             const selectedWorkflow = workflows.find((wf) => wf.id === selectedWorkflowId) ?? null;

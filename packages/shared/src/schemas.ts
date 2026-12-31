@@ -250,4 +250,22 @@ export type CreateWorkflowTransitionInput = z.infer<typeof createWorkflowTransit
 export type EnvChangeInput = z.infer<typeof envChangeSchema>;
 export type CreateReleaseInput = z.infer<typeof createReleaseSchema>;
 export type TransitionReleaseInput = z.infer<typeof transitionReleaseSchema>;
+export const updateReleaseCalendarSchema = z
+  .object({
+    timezone: z.string().min(1).max(64),
+    allowedWeekdays: z.array(z.number().int().min(0).max(6)),
+    startTime: z.string().regex(/^([01]\d|2[0-3]):([0-5]\d)$/, 'startTime must be HH:mm'),
+    endTime: z.string().regex(/^([01]\d|2[0-3]):([0-5]\d)$/, 'endTime must be HH:mm'),
+  })
+  .refine((val) => val.startTime < val.endTime, {
+    message: 'startTime must be earlier than endTime',
+    path: ['endTime'],
+  });
+
+export const setReleaseCalendarOverrideSchema = z.object({
+  status: z.enum(['allow', 'block', 'default']),
+});
+
+export type UpdateReleaseCalendarInput = z.infer<typeof updateReleaseCalendarSchema>;
+export type SetReleaseCalendarOverrideInput = z.infer<typeof setReleaseCalendarOverrideSchema>;
 export type CreateIntegrationInput = z.infer<typeof createIntegrationSchema>;

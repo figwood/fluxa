@@ -1,4 +1,5 @@
 import { createSeedData } from '@fluxa/db';
+import { DEFAULT_RELEASE_CALENDAR, type ReleaseCalendarConfig } from '@fluxa/shared';
 import { encryptSecret, decryptSecret } from './crypto';
 import { getD1Artifact, putD1Artifact, truncateArtifact } from './d1-store';
 
@@ -249,6 +250,7 @@ export interface FluxaDatabaseState {
   notifications: StoredNotification[];
   artifacts: Record<string, string>;
   releaseCounter: number;
+  releaseCalendar?: ReleaseCalendarConfig;
   seeded: boolean;
   setupCompleted?: boolean;
 }
@@ -282,6 +284,7 @@ export function createEmptyState(): FluxaDatabaseState {
     notifications: [],
     artifacts: {},
     releaseCounter: 102,
+    releaseCalendar: { ...DEFAULT_RELEASE_CALENDAR, allowedWeekdays: [...DEFAULT_RELEASE_CALENDAR.allowedWeekdays], overrides: {} },
     seeded: false,
     setupCompleted: true,
   };

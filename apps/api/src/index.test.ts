@@ -578,4 +578,167 @@ describe('fluxa-api end-to-end IDP flows', () => {
     const laterData = (await laterStart.json()) as { release: { statusKey: string } };
     expect(laterData.release.statusKey).toBe('qa_review');
   });
+
+  it('enforces release calendar window checks with retry and admin-only emergency force_deploy', async () => {
+    const app = createApp();
+    const adminToken = await demoLogin(app, 'admin@fluxa.dev');
+    const leadToken = await demoLogin(app, 'lead@fluxa.dev');
+    const qaToken = await demoLogin(app, 'qa@fluxa.dev');
+    const devToken = await demoLogin(app, 'dev@fluxa.dev');
+
+    // Defaults
+    const getCal = await app.request('/api/calendar', {
+      headers: { Authorization: `Bearer ${devToken}` },
+    });
+    expect(getCal.status).toBe(200);
+    const calData = (await getCal.json()) as {
+      config: { timezone: string; allowedWeekdays: number[]; startTime: string; endTime: string };
+      status: { dateKey: string };
+      canEdit: boolean;
+    };
+    expect(calData.config.timezone).toBe('UTC');
+    expect(calData.config.allowedWeekdays).toEqual([1, 2, 3, 4, 5]);
+    expect(calData.config.startTime).toBe('09:00');
+    expect(calData.config.endTime).toBe('18:00');
+    expect(calData.canEdit).toBe(false);
+
+    // Non-admin cannot edit calendar
+    const forbiddenPut = await app.request('/api/calendar', {
+      method: 'PUT',
+      headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${devToken}` },
+      body: JSON.stringify({
+        timezone: 'UTC',
+        allowedWeekdays: [1, 2, 3, 4, 5],
+        startTime: '10:00',
+        endTime: '17:00',
+      }),
+    });
+    expect(forbiddenPut.status).toBe(403);
+
+    // Invalid timezone & startTime >= endTime rejected
+    const badTz = await app.request('/api/calendar', {
+      method: 'PUT',
+      headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${adminToken}` },
+      body: JSON.stringify({ timezone: 'Invalid/Zone', allowedWeekdays: [1], startTime: '09:00', endTime: '18:00' }),
+    });
+    expect(badTz.status).toBe(400);
+
+    const badTime = await app.request('/api/calendar', {
+      method: 'PUT',
+      headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${adminToken}` },
+      body: JSON.stringify({ timezone: 'UTC', allowedWeekdays: [1], startTime: '18:00', endTime: '09:00' }),
+    });
+    expect(badTime.status).toBe(400);
+
+    const todayKey = calData.status.dateKey;
+
+    // Block today via override
+    const blockToday = await app.request(`/api/calendar/overrides/${todayKey}`, {
+      method: 'PUT',
+      headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${adminToken}` },
+      body: JSON.stringify({ status: 'block' }),
+    });
+    expect(blockToday.status).toBe(200);
+    const blockedCal = (await blockToday.json()) as { status: { allowed: boolean; nextAllowedDateKey: string | null } };
+    expect(blockedCal.status.allowed).toBe(false);
+    expect(blockedCal.status.nextAllowedDateKey).not.toBe(todayKey);
+
+    async function createApprovedRelease(version: string) {
+      const created = (await (
+        await app.request('/api/releases', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${devToken}` },
+          body: JSON.stringify({
+            systemId: 'sys-payments',
+            workflowId: 'wf-golden-path',
+            envKey: 'prod',
+            title: `Window check ${version}`,
+            description: '',
+            services: [{ serviceId: 'svc-ledger-worker', targetVersion: version }],
+          }),
+        })
+      ).json()) as { id: string };
+      await app.request(`/api/releases/${created.id}/transition`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${devToken}` },
+        body: JSON.stringify({ transitionKey: 'start' }),
+      });
+      await app.request(`/api/releases/${created.id}/transition`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${qaToken}` },
+        body: JSON.stringify({ transitionKey: 'qa_approve' }),
+      });
+      await app.request(`/api/releases/${created.id}/transition`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${leadToken}` },
+        body: JSON.stringify({ transitionKey: 'approve' }),
+      });
+      return created.id;
+    }
+
+    // Release 1: blocked -> dev cannot force_deploy -> admin CAN force_deploy
+    const rel1 = await createApprovedRelease('v3.0.0');
+    const deployBlocked = await app.request(`/api/releases/${rel1}/transition`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${devToken}` },
+      body: JSON.stringify({ transitionKey: 'deploy' }),
+    });
+    expect(deployBlocked.status).toBe(200);
+    const blockedData = (await deployBlocked.json()) as {
+      release: { statusKey: string; windowCheck: { allowed: boolean } };
+    };
+    expect(blockedData.release.statusKey).toBe('window_blocked');
+    expect(blockedData.release.windowCheck.allowed).toBe(false);
+
+    const leadForce = await app.request(`/api/releases/${rel1}/transition`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${leadToken}` },
+      body: JSON.stringify({ transitionKey: 'force_deploy' }),
+    });
+    expect(leadForce.status).toBe(403);
+
+    const adminForce = await app.request(`/api/releases/${rel1}/transition`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${adminToken}` },
+      body: JSON.stringify({ transitionKey: 'force_deploy' }),
+    });
+    expect(adminForce.status).toBe(200);
+    const adminForceData = (await adminForce.json()) as { release: { statusKey: string } };
+    expect(adminForceData.release.statusKey).toBe('released');
+
+    // Release 2: blocked -> allow all day window -> retry_window_check succeeds
+    const rel2 = await createApprovedRelease('v3.1.0');
+    const deployBlocked2 = await app.request(`/api/releases/${rel2}/transition`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${devToken}` },
+      body: JSON.stringify({ transitionKey: 'deploy' }),
+    });
+    expect(((await deployBlocked2.json()) as { release: { statusKey: string } }).release.statusKey).toBe('window_blocked');
+
+    // Restore today to allowed and widen hours to 00:00-23:59 so test is clock-independent
+    await app.request(`/api/calendar/overrides/${todayKey}`, {
+      method: 'PUT',
+      headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${adminToken}` },
+      body: JSON.stringify({ status: 'allow' }),
+    });
+    await app.request('/api/calendar', {
+      method: 'PUT',
+      headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${adminToken}` },
+      body: JSON.stringify({
+        timezone: 'UTC',
+        allowedWeekdays: [1, 2, 3, 4, 5],
+        startTime: '00:00',
+        endTime: '23:59',
+      }),
+    });
+
+    const retryRes = await app.request(`/api/releases/${rel2}/transition`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${devToken}` },
+      body: JSON.stringify({ transitionKey: 'retry_window_check' }),
+    });
+    expect(retryRes.status).toBe(200);
+    const retryData = (await retryRes.json()) as { release: { statusKey: string } };
+    expect(retryData.release.statusKey).toBe('released');
+  });
 });

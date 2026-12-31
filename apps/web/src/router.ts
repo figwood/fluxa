@@ -2,6 +2,7 @@ export type AppRoute =
   | { page: 'releases' }
   | { page: 'release-new' }
   | { page: 'release-detail'; key: string }
+  | { page: 'calendar' }
   | { page: 'statistics' }
   | { page: 'catalog' }
   | { page: 'workflows' }
@@ -19,6 +20,9 @@ export function parseRoute(pathname: string): AppRoute {
   }
   if (parts[0] === 'releases' && parts[1]) {
     return { page: 'release-detail', key: decodeURIComponent(parts[1]) };
+  }
+  if (parts[0] === 'calendar') {
+    return { page: 'calendar' };
   }
   if (parts[0] === 'statistics' || parts[0] === 'overview') {
     return { page: 'statistics' };
@@ -44,6 +48,8 @@ export function routeToPath(route: AppRoute): string {
       return '/releases/new';
     case 'release-detail':
       return `/releases/${encodeURIComponent(route.key)}`;
+    case 'calendar':
+      return '/calendar';
     case 'statistics':
       return '/statistics';
     case 'catalog':

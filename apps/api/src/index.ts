@@ -14,15 +14,20 @@ import {
   createWorkflowTransitionSchema,
   evaluateCondition,
   evaluateConflictChecks,
+  evaluateReleaseWindow,
+  isValidTimeZone,
   loginSchema,
   mergeEnvVars,
   normalizeConflictConfig,
+  normalizeReleaseCalendarConfig,
   redactEnvVars,
   registerSchema,
+  setReleaseCalendarOverrideSchema,
   transitionReleaseSchema,
   updateEnvironmentSchema,
   updateIntegrationSchema,
   updateNotifyGroupSchema,
+  updateReleaseCalendarSchema,
   updateReleaseSchema,
   updateRoleSchema,
   updateServiceSchema,
@@ -30,6 +35,7 @@ import {
   upsertEnvVarSchema,
   type ConflictCheckConfig,
   type EnvChangeInput,
+  type ReleaseCalendarConfig,
   type RuleAction,
   type RuleCondition,
   type RuleContext,
@@ -275,6 +281,109 @@ export function createApp(options?: CreateAppOptions) {
         wf.conflictRulesJson = JSON.stringify(cfg);
         workflowUpdated = true;
       }
+      const hasApproved = store.state.workflowStatuses.some((s) => s.workflowId === wf.id && s.statusKey === 'approved');
+      const hasDeploying = store.state.workflowStatuses.some((s) => s.workflowId === wf.id && s.statusKey === 'deploying');
+      if (hasApproved && hasDeploying) {
+        if (!store.state.workflowStatuses.some((s) => s.workflowId === wf.id && s.statusKey === 'window_check')) {
+          store.state.workflowStatuses.push({
+            id: `ws-${wf.id}-window-check`,
+            workflowId: wf.id,
+            statusKey: 'window_check',
+            name: 'Release Window Check',
+            category: 'in_progress',
+            onEnterActionsJson: '[]',
+            posX: 60,
+            posY: 768,
+          });
+          workflowUpdated = true;
+        }
+        if (!store.state.workflowStatuses.some((s) => s.workflowId === wf.id && s.statusKey === 'window_blocked')) {
+          store.state.workflowStatuses.push({
+            id: `ws-${wf.id}-window-blocked`,
+            workflowId: wf.id,
+            statusKey: 'window_blocked',
+            name: 'Outside Release Window',
+            category: 'failed',
+            onEnterActionsJson: '[]',
+            posX: 330,
+            posY: 768,
+          });
+          workflowUpdated = true;
+        }
+        const deployEdge = store.state.workflowTransitions.find(
+          (t) => t.workflowId === wf.id && t.transitionKey === 'deploy',
+        );
+        if (deployEdge && deployEdge.toStatusKey === 'deploying') {
+          deployEdge.toStatusKey = 'window_check';
+          deployEdge.actionsJson = '[]';
+          workflowUpdated = true;
+        }
+        const deployOrder = deployEdge?.displayOrder ?? 8;
+        if (!store.state.workflowTransitions.some((t) => t.workflowId === wf.id && t.transitionKey === 'enter_deploy')) {
+          store.state.workflowTransitions.push({
+            id: `wt-${wf.id}-enter-deploy`,
+            workflowId: wf.id,
+            transitionKey: 'enter_deploy',
+            name: 'Proceed to Prod Deploy',
+            fromStatusKey: 'window_check',
+            toStatusKey: 'deploying',
+            requiredPermission: 'service:deploy',
+            guardRuleJson: null,
+            actionsJson: JSON.stringify([{ type: 'deploy', env: 'prod' }]),
+            displayOrder: deployOrder,
+          });
+          workflowUpdated = true;
+        }
+        if (!store.state.workflowTransitions.some((t) => t.workflowId === wf.id && t.transitionKey === 'mark_window_blocked')) {
+          store.state.workflowTransitions.push({
+            id: `wt-${wf.id}-mark-window-blocked`,
+            workflowId: wf.id,
+            transitionKey: 'mark_window_blocked',
+            name: 'Block Outside Window',
+            fromStatusKey: 'window_check',
+            toStatusKey: 'window_blocked',
+            requiredPermission: 'service:deploy',
+            guardRuleJson: null,
+            actionsJson: '[]',
+            displayOrder: deployOrder,
+          });
+          workflowUpdated = true;
+        }
+        if (!store.state.workflowTransitions.some((t) => t.workflowId === wf.id && t.transitionKey === 'retry_window_check')) {
+          store.state.workflowTransitions.push({
+            id: `wt-${wf.id}-retry-window-check`,
+            workflowId: wf.id,
+            transitionKey: 'retry_window_check',
+            name: 'Retry Window Check',
+            fromStatusKey: 'window_blocked',
+            toStatusKey: 'window_check',
+            requiredPermission: 'service:deploy',
+            guardRuleJson: null,
+            actionsJson: '[]',
+            displayOrder: deployOrder,
+          });
+          workflowUpdated = true;
+        }
+        if (!store.state.workflowTransitions.some((t) => t.workflowId === wf.id && t.transitionKey === 'force_deploy')) {
+          store.state.workflowTransitions.push({
+            id: `wt-${wf.id}-force-deploy`,
+            workflowId: wf.id,
+            transitionKey: 'force_deploy',
+            name: 'Emergency Deploy Prod',
+            fromStatusKey: 'window_blocked',
+            toStatusKey: 'deploying',
+            requiredPermission: '*',
+            guardRuleJson: JSON.stringify({ isSysAdmin: true }),
+            actionsJson: JSON.stringify([{ type: 'deploy', env: 'prod' }]),
+            displayOrder: deployOrder,
+          });
+          workflowUpdated = true;
+        }
+      }
+    }
+    if (!store.state.releaseCalendar) {
+      store.state.releaseCalendar = normalizeReleaseCalendarConfig(null);
+      workflowUpdated = true;
     }
     if (workflowUpdated) {
       await store.persist();
@@ -2480,6 +2589,10 @@ export function createApp(options?: CreateAppOptions) {
       release.statusKey === 'conflict_check' || release.statusKey === 'conflict'
         ? runReleaseConflictCheck(store, release)
         : null;
+    const windowCheck =
+      release.statusKey === 'window_check' || release.statusKey === 'window_blocked'
+        ? evaluateReleaseWindow(Date.now(), state.releaseCalendar)
+        : null;
     const history = buildReleaseHistory(store, release.id);
 
     const transitions = state.workflowTransitions
@@ -2540,10 +2653,94 @@ export function createApp(options?: CreateAppOptions) {
       items,
       deployments,
       conflictCheck,
+      windowCheck,
       history,
       availableTransitions: transitions,
     };
   }
+
+  function getCalendarResponse(store: FluxaStore, actorEmail?: string | null) {
+    const config: ReleaseCalendarConfig = normalizeReleaseCalendarConfig(store.state.releaseCalendar);
+    const status = evaluateReleaseWindow(Date.now(), config);
+    const access = actorEmail ? store.getUserPermissions(actorEmail) : null;
+    const canEdit = access ? checkPermission('workflow:write', access) : false;
+    return { config, status, canEdit };
+  }
+
+  app.get('/api/calendar', (c) => {
+    const store = c.get('store');
+    const actor = c.get('actor');
+    return c.json(getCalendarResponse(store, actor?.email));
+  });
+
+  app.put('/api/calendar', async (c) => {
+    const actor = requireActor(c);
+    if (!actor) return c.json({ error: 'Unauthorized' }, 401);
+    const store = c.get('store');
+    const access = store.getUserPermissions(actor.email);
+    if (!checkPermission('workflow:write', access)) {
+      return c.json({ error: 'Forbidden: missing permission workflow:write' }, 403);
+    }
+    const parsed = updateReleaseCalendarSchema.safeParse(await c.req.json());
+    if (!parsed.success) return c.json({ error: 'Invalid payload', issues: parsed.error.issues }, 400);
+    if (!isValidTimeZone(parsed.data.timezone)) {
+      return c.json({ error: `Invalid IANA timezone: ${parsed.data.timezone}` }, 400);
+    }
+    const prev = normalizeReleaseCalendarConfig(store.state.releaseCalendar);
+    const next = normalizeReleaseCalendarConfig({
+      ...prev,
+      timezone: parsed.data.timezone,
+      allowedWeekdays: parsed.data.allowedWeekdays,
+      startTime: parsed.data.startTime,
+      endTime: parsed.data.endTime,
+    });
+    store.state.releaseCalendar = next;
+    store.recordAudit({
+      entityType: 'release_calendar',
+      entityId: 'global',
+      action: 'calendar:update',
+      actorEmail: actor.email,
+      beforeJson: JSON.stringify(prev),
+      afterJson: JSON.stringify(next),
+    });
+    await store.persist();
+    return c.json(getCalendarResponse(store, actor.email));
+  });
+
+  app.put('/api/calendar/overrides/:date', async (c) => {
+    const actor = requireActor(c);
+    if (!actor) return c.json({ error: 'Unauthorized' }, 401);
+    const store = c.get('store');
+    const access = store.getUserPermissions(actor.email);
+    if (!checkPermission('workflow:write', access)) {
+      return c.json({ error: 'Forbidden: missing permission workflow:write' }, 403);
+    }
+    const dateKey = c.req.param('date');
+    if (!/^\d{4}-\d{2}-\d{2}$/.test(dateKey)) {
+      return c.json({ error: 'Date must be formatted as YYYY-MM-DD' }, 400);
+    }
+    const parsed = setReleaseCalendarOverrideSchema.safeParse(await c.req.json());
+    if (!parsed.success) return c.json({ error: 'Invalid payload', issues: parsed.error.issues }, 400);
+    const prev = normalizeReleaseCalendarConfig(store.state.releaseCalendar);
+    const overrides = { ...prev.overrides };
+    if (parsed.data.status === 'default') {
+      delete overrides[dateKey];
+    } else {
+      overrides[dateKey] = parsed.data.status;
+    }
+    const next = normalizeReleaseCalendarConfig({ ...prev, overrides });
+    store.state.releaseCalendar = next;
+    store.recordAudit({
+      entityType: 'release_calendar',
+      entityId: dateKey,
+      action: 'calendar:override',
+      actorEmail: actor.email,
+      beforeJson: JSON.stringify({ status: prev.overrides[dateKey] ?? 'default' }),
+      afterJson: JSON.stringify({ status: parsed.data.status }),
+    });
+    await store.persist();
+    return c.json(getCalendarResponse(store, actor.email));
+  });
 
   app.get('/api/releases', (c) => {
     const store = c.get('store');
@@ -2845,6 +3042,72 @@ export function createApp(options?: CreateAppOptions) {
             .includes('conflict_check'),
         )
         .filter((t) => t.toStatusKey !== 'conflict' && t.toStatusKey !== 'terminated' && t.transitionKey !== 'terminate')
+        .sort((a, b) => a.displayOrder - b.displayOrder)[0];
+
+      if (nextForward) {
+        rel.statusKey = nextForward.toStatusKey;
+        rel.updatedAt = Date.now();
+        effectiveTransition = nextForward;
+        executedActions.push(`auto_transition:${nextForward.transitionKey}`);
+      }
+    }
+
+    if (transition.toStatusKey === 'window_check') {
+      const windowStatus = evaluateReleaseWindow(Date.now(), store.state.releaseCalendar);
+      executedActions.push(windowStatus.allowed ? 'window_check:passed' : 'window_check:blocked');
+      store.recordAudit({
+        entityType: 'release',
+        entityId: rel.id,
+        action: 'release:window_check',
+        actorEmail: actor.email,
+        beforeJson: JSON.stringify({ statusKey: prevStatus }),
+        afterJson: JSON.stringify({
+          allowed: windowStatus.allowed,
+          reason: windowStatus.reason,
+          timezone: windowStatus.timezone,
+          localDateTime: windowStatus.localDateTime,
+          nextAllowedStartLocal: windowStatus.nextAllowedStartLocal,
+        }),
+      });
+      if (!windowStatus.allowed) {
+        const hasBlockedStatus = store.state.workflowStatuses.some(
+          (s) => s.workflowId === rel.workflowId && s.statusKey === 'window_blocked',
+        );
+        if (hasBlockedStatus) {
+          rel.statusKey = 'window_blocked';
+        }
+        store.recordAudit({
+          entityType: 'release',
+          entityId: rel.id,
+          action: 'release:transition',
+          actorEmail: actor.email,
+          beforeJson: JSON.stringify({ statusKey: prevStatus }),
+          afterJson: JSON.stringify({
+            transitionKey: transition.transitionKey,
+            statusKey: rel.statusKey,
+            executedActions,
+            reason: windowStatus.reason,
+            nextAllowedStartLocal: windowStatus.nextAllowedStartLocal,
+          }),
+        });
+        await store.persist();
+        return c.json({
+          release: enrichRelease(store, rel, actor.email),
+          executedActions,
+          windowCheck: windowStatus,
+        });
+      }
+
+      // Auto-advance past window_check to the next forward status (e.g. deploying)
+      const nextForward = store.state.workflowTransitions
+        .filter((t) => t.workflowId === rel.workflowId)
+        .filter((t) =>
+          t.fromStatusKey
+            .split(',')
+            .map((s) => s.trim())
+            .includes('window_check'),
+        )
+        .filter((t) => t.toStatusKey !== 'window_blocked' && t.toStatusKey !== 'terminated' && t.transitionKey !== 'terminate')
         .sort((a, b) => a.displayOrder - b.displayOrder)[0];
 
       if (nextForward) {

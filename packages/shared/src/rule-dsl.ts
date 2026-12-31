@@ -18,7 +18,7 @@ export type RuleCondition =
 
 export type RuleAction =
   | { type: 'assign'; target: string }
-  | { type: 'notify'; channel: string; template: string; recipients: string[] }
+  | { type: 'notify'; channel?: string; template: string; recipients?: string[]; notifyGroupId?: string }
   | { type: 'transit'; transitionKey: string }
   | { type: 'deploy'; env?: string }
   | { type: 'rollback'; env?: string };

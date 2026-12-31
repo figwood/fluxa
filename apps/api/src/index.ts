@@ -453,19 +453,57 @@ export function createApp(options?: CreateAppOptions) {
     return { run, logs: result.logs };
   }
 
-  async function dispatchNotification(store: FluxaStore, title: string, body: string, recipients: string[], channel: string) {
+  async function dispatchNotification(
+    store: FluxaStore,
+    title: string,
+    body: string,
+    recipients: string[] = [],
+    channel = 'in-app',
+    opts?: { notifyGroupId?: string; systemId?: string },
+  ): Promise<{ channelLabel: string; notifyGroup?: { id: string; name: string; type: string } }> {
+    const groups = store.state.notifyGroups ?? [];
+    const resolveGroup = () => {
+      const requested = opts?.notifyGroupId?.trim();
+      const systemGroupId = opts?.systemId
+        ? store.state.systems.find((s) => s.id === opts.systemId)?.notifyGroupId?.trim()
+        : undefined;
+      const lookupKey =
+        !requested || requested === '$system.notifyGroupId' || requested === '$system'
+          ? systemGroupId
+          : requested;
+      if (!lookupKey) return undefined;
+      return groups.find(
+        (g) => g.enabled && (g.id === lookupKey || g.name.toLowerCase() === lookupKey.toLowerCase()),
+      );
+    };
+
+    const targetGroup = resolveGroup();
+    const channelLabel = targetGroup ? `${targetGroup.type}:${targetGroup.name}` : channel;
+    const effectiveRecipients =
+      targetGroup && recipients.length === 0 ? [targetGroup.target] : targetGroup ? [...recipients, `${targetGroup.type}:${targetGroup.name}`] : recipients;
+
     store.state.notifications.unshift({
       id: crypto.randomUUID(),
       title,
       body,
-      recipients,
-      channel,
+      recipients: effectiveRecipients,
+      channel: channelLabel,
       createdAt: Date.now(),
     });
     if (store.state.notifications.length > 100) {
       store.state.notifications.length = 100;
     }
-    await consoleNotifier.send({ title, body, recipients });
+    await consoleNotifier.send({ title, body, recipients: effectiveRecipients });
+
+    // Deliver directly to the resolved Notify Group when its target is an HTTP(S) webhook URL
+    if (targetGroup && /^https?:\/\//i.test(targetGroup.target.trim())) {
+      try {
+        const wh = new WebhookNotifierProvider(targetGroup.target.trim());
+        await wh.send({ title, body, recipients: effectiveRecipients });
+      } catch {
+        // Non-fatal notify group webhook error
+      }
+    }
 
     // Deliver to any enabled webhook notifier integration
     for (const intg of store.state.integrations) {
@@ -477,12 +515,17 @@ export function createApp(options?: CreateAppOptions) {
         );
         if (cfg.webhookUrl) {
           const wh = new WebhookNotifierProvider(cfg.webhookUrl, cfg.authHeader);
-          await wh.send({ title, body, recipients });
+          await wh.send({ title, body, recipients: effectiveRecipients });
         }
       } catch {
         // Non-fatal notifier error
       }
     }
+
+    return {
+      channelLabel,
+      ...(targetGroup ? { notifyGroup: { id: targetGroup.id, name: targetGroup.name, type: targetGroup.type } } : {}),
+    };
   }
 
   function requireActor(c: { get: (k: 'actor') => Actor | null }) {
@@ -2232,14 +2275,15 @@ export function createApp(options?: CreateAppOptions) {
         rel.assigneeEmail = action.target;
         executedActions.push(`assign:${action.target}`);
       } else if (action.type === 'notify') {
-        await dispatchNotification(
+        const result = await dispatchNotification(
           store,
           `[${rel.releaseKey}] ${transition.name}`,
           `${rel.title} moved from ${prevStatus} → ${rel.statusKey} by ${actor.email}. ${action.template}`,
-          action.recipients,
-          action.channel,
+          action.recipients ?? [],
+          action.channel ?? 'in-app',
+          { notifyGroupId: action.notifyGroupId, systemId: rel.systemId },
         );
-        executedActions.push(`notify:${action.channel}`);
+        executedActions.push(`notify:${result.channelLabel}`);
       } else if (action.type === 'deploy' && !didDeploy) {
         didDeploy = true;
         const targetEnv = action.env ?? rel.envKey;
@@ -2331,14 +2375,15 @@ export function createApp(options?: CreateAppOptions) {
             const postEnterActions = safeJsonParse<RuleAction[]>(postStatus?.onEnterActionsJson, []);
             for (const postAction of postEnterActions) {
               if (postAction.type === 'notify') {
-                await dispatchNotification(
+                const result = await dispatchNotification(
                   store,
                   `[${rel.releaseKey}] ${nextAfterDeploy.name}`,
                   `${rel.title} moved to ${rel.statusKey} after ${targetEnv} deploy succeeded. ${postAction.template}`,
-                  postAction.recipients,
-                  postAction.channel,
+                  postAction.recipients ?? [],
+                  postAction.channel ?? 'in-app',
+                  { notifyGroupId: postAction.notifyGroupId, systemId: rel.systemId },
                 );
-                executedActions.push(`notify:${postAction.channel}`);
+                executedActions.push(`notify:${result.channelLabel}`);
               }
             }
           }

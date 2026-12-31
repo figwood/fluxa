@@ -774,7 +774,7 @@ export function WorkflowEditor({ workflow, onRefresh, onNotify }: Props) {
               onChange={(e) => setEditNodeActionsText(e.target.value)}
             />
             <div className="muted" style={{ fontSize: 12, marginTop: 4 }}>
-              Supported: <code>deploy</code> (<code>env</code>), <code>rollback</code> (<code>env</code>), <code>notify</code> (<code>channel</code>, <code>template</code>, <code>recipients</code>), <code>assign</code> (<code>target</code>)
+              Supported: <code>deploy</code> (<code>env</code>), <code>rollback</code> (<code>env</code>), <code>notify</code> (<code>template</code>, <code>notifyGroupId</code> / <code>"$system.notifyGroupId"</code>, <code>channel</code>, <code>recipients</code>), <code>assign</code> (<code>target</code>)
             </div>
           </div>
           <div style={{ marginTop: 10 }}>
@@ -823,7 +823,7 @@ export function WorkflowEditor({ workflow, onRefresh, onNotify }: Props) {
               onChange={(e) => setEditEdge({ ...editEdge, actionsText: e.target.value })}
             />
             <div className="muted" style={{ fontSize: 12, marginTop: 4 }}>
-              Supported: <code>deploy</code> (<code>env</code>), <code>rollback</code> (<code>env</code>), <code>notify</code> (<code>channel</code>, <code>template</code>, <code>recipients</code>), <code>assign</code> (<code>target</code>)
+              Supported: <code>deploy</code> (<code>env</code>), <code>rollback</code> (<code>env</code>), <code>notify</code> (<code>template</code>, <code>notifyGroupId</code> / <code>"$system.notifyGroupId"</code>, <code>channel</code>, <code>recipients</code>), <code>assign</code> (<code>target</code>)
             </div>
           </div>
           <div style={{ marginTop: 10 }}>

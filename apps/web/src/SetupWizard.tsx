@@ -375,23 +375,48 @@ export function SetupWizard({ needsAdmin, onNotify, onComplete, onAdminCreated, 
           </div>
         </div>
 
-        <div className="card" style={{ marginBottom: 16, padding: 12 }}>
-          <div className="row" style={{ gap: 6, flexWrap: 'wrap', justifyContent: 'space-between' }}>
+        <div className="card" style={{ marginBottom: 16, padding: '12px 16px' }}>
+          <div className="row" style={{ gap: 8, flexWrap: 'wrap', alignItems: 'center', justifyContent: 'space-between' }}>
             {STEPS.map((s, idx) => {
               const active = idx === step;
               const done = idx < step;
               const locked = idx > 0 && !currentUserEmail;
               return (
-                <button
-                  key={s.key}
-                  type="button"
-                  disabled={locked}
-                  className={`btn btn-sm ${active ? 'btn-primary' : done ? '' : ''}`}
-                  style={{ opacity: locked ? 0.5 : 1, fontWeight: active ? 600 : 500 }}
-                  onClick={() => setStep(idx)}
-                >
-                  {done ? `✓ ${s.label}` : s.label}
-                </button>
+                <div key={s.key} style={{ display: 'flex', alignItems: 'center', gap: 8, flex: idx < STEPS.length - 1 ? 1 : '0 0 auto', minWidth: 'fit-content' }}>
+                  <button
+                    type="button"
+                    disabled={locked}
+                    className={`btn btn-sm ${active ? 'btn-primary' : ''}`}
+                    style={{ opacity: locked ? 0.5 : 1, fontWeight: active ? 600 : 500, whiteSpace: 'nowrap' }}
+                    onClick={() => setStep(idx)}
+                  >
+                    {done ? `✓ ${s.label}` : s.label}
+                  </button>
+                  {idx < STEPS.length - 1 && (
+                    <div
+                      aria-hidden="true"
+                      style={{
+                        display: 'flex',
+                        alignItems: 'center',
+                        flex: 1,
+                        minWidth: 16,
+                        color: done ? 'var(--primary)' : 'var(--muted)',
+                        fontSize: 13,
+                        fontWeight: 600,
+                        userSelect: 'none',
+                      }}
+                    >
+                      <span
+                        style={{
+                          flex: 1,
+                          height: 1.5,
+                          background: done ? 'var(--primary)' : 'var(--border)',
+                        }}
+                      />
+                      <span style={{ lineHeight: 1, marginLeft: -3 }}>→</span>
+                    </div>
+                  )}
+                </div>
               );
             })}
           </div>
@@ -760,19 +785,45 @@ export function SetupWizard({ needsAdmin, onNotify, onComplete, onAdminCreated, 
             </form>
 
             {systems.length > 0 && users.length > 0 && (
-              <form onSubmit={handleAssignMember} style={{ padding: 12, borderRadius: 8, background: 'var(--bg)', marginBottom: 16 }}>
-                <div style={{ fontWeight: 600, fontSize: 13, marginBottom: 8 }}>Assign Member Role to System</div>
-                <div className="row" style={{ gap: 8, flexWrap: 'wrap' }}>
-                  <select className="select" value={assignForm.systemId} onChange={(e) => setAssignForm({ ...assignForm, systemId: e.target.value })}>
-                    {systems.map((s) => <option key={s.id} value={s.id}>{s.name}</option>)}
-                  </select>
-                  <select className="select" value={assignForm.userEmail} onChange={(e) => setAssignForm({ ...assignForm, userEmail: e.target.value })}>
-                    {users.map((u) => <option key={u.id} value={u.email}>{u.displayName}</option>)}
-                  </select>
-                  <select className="select" value={assignForm.roleId} onChange={(e) => setAssignForm({ ...assignForm, roleId: e.target.value })}>
-                    {roles.map((r) => <option key={r.id} value={r.id}>{r.name}</option>)}
-                  </select>
-                  <button type="submit" className="btn btn-sm btn-primary" disabled={busy}>Assign</button>
+              <form
+                onSubmit={handleAssignMember}
+                style={{ padding: 14, borderRadius: 8, background: 'var(--bg)', border: '1px solid var(--border)', marginBottom: 16 }}
+              >
+                <div style={{ marginBottom: 10 }}>
+                  <div style={{ fontWeight: 600, fontSize: 13 }}>Assign Member Role to System</div>
+                  <div className="muted" style={{ fontSize: 12, marginTop: 2 }}>
+                    Grant a team member a specific role inside a system.
+                  </div>
+                </div>
+                <div
+                  style={{
+                    display: 'grid',
+                    gridTemplateColumns: 'minmax(0, 1fr) minmax(0, 1fr) minmax(0, 1fr) auto',
+                    gap: 12,
+                    alignItems: 'end',
+                  }}
+                >
+                  <div className="field">
+                    <label>System</label>
+                    <select className="select" style={{ width: '100%' }} value={assignForm.systemId} onChange={(e) => setAssignForm({ ...assignForm, systemId: e.target.value })}>
+                      {systems.map((s) => <option key={s.id} value={s.id}>{s.name}</option>)}
+                    </select>
+                  </div>
+                  <div className="field">
+                    <label>Member</label>
+                    <select className="select" style={{ width: '100%' }} value={assignForm.userEmail} onChange={(e) => setAssignForm({ ...assignForm, userEmail: e.target.value })}>
+                      {users.map((u) => <option key={u.id} value={u.email}>{u.displayName}</option>)}
+                    </select>
+                  </div>
+                  <div className="field">
+                    <label>Role</label>
+                    <select className="select" style={{ width: '100%' }} value={assignForm.roleId} onChange={(e) => setAssignForm({ ...assignForm, roleId: e.target.value })}>
+                      {roles.map((r) => <option key={r.id} value={r.id}>{r.name}</option>)}
+                    </select>
+                  </div>
+                  <button type="submit" className="btn btn-primary" style={{ height: 36, padding: '0 18px' }} disabled={busy}>
+                    Assign
+                  </button>
                 </div>
               </form>
             )}

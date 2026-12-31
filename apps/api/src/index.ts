@@ -201,6 +201,24 @@ export function createApp(options?: CreateAppOptions) {
         });
         workflowUpdated = true;
       }
+      if (
+        store.state.workflowStatuses.some((s) => s.workflowId === wf.id && s.statusKey === 'staging_deploying') &&
+        !store.state.workflowTransitions.some((t) => t.workflowId === wf.id && t.transitionKey === 'retry_staging')
+      ) {
+        store.state.workflowTransitions.push({
+          id: `wt-${wf.id}-retry-staging`,
+          workflowId: wf.id,
+          transitionKey: 'retry_staging',
+          name: 'Retry Staging Deploy',
+          fromStatusKey: 'qa_review,failed',
+          toStatusKey: 'staging_deploying',
+          requiredPermission: 'service:deploy',
+          guardRuleJson: null,
+          actionsJson: JSON.stringify([{ type: 'deploy', env: 'staging' }]),
+          displayOrder: 11,
+        });
+        workflowUpdated = true;
+      }
       const cfg = normalizeConflictConfig(safeJsonParse<Partial<ConflictCheckConfig>>(wf.conflictRulesJson, {}));
       if (!cfg.terminalStatuses.includes('terminated')) {
         cfg.terminalStatuses = [...cfg.terminalStatuses, 'terminated'];

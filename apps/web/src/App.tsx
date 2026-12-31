@@ -1569,11 +1569,6 @@ export function App() {
                     <button type="button" className="btn btn-sm" onClick={() => navigate({ page: 'releases' })}>
                       ← Back to Releases
                     </button>
-                    <div className="row">
-                      <span className="mono" style={{ fontWeight: 700, color: 'var(--primary)' }}>{selectedRelease.releaseKey}</span>
-                      <span className={statusBadgeClass(selectedRelease.statusKey)}>{selectedRelease.statusKey}</span>
-                      <button type="button" className="btn btn-sm" onClick={copyCurrentUrl}>Copy Link</button>
-                    </div>
                   </div>
 
                   <div className="detail-layout">

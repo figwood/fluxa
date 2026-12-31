@@ -1184,6 +1184,102 @@ export function createApp(options?: CreateAppOptions) {
     return c.json({ ok: true, id: env.id });
   });
 
+  app.post('/api/environments/test', async (c) => {
+    const actor = requireActor(c);
+    if (!actor) return c.json({ error: 'Unauthorized' }, 401);
+    const body = (await c.req.json()) as {
+      runtimeType?: 'k8s' | 'vm';
+      runtimeConfigJson?: string;
+    };
+    const runtimeType = body.runtimeType === 'vm' ? 'vm' : 'k8s';
+    let cfg: Record<string, unknown> = {};
+    try {
+      cfg = body.runtimeConfigJson ? (JSON.parse(body.runtimeConfigJson) as Record<string, unknown>) : {};
+    } catch {
+      return c.json({ ok: false, mode: 'validation', message: 'Runtime config is not valid JSON.' }, 400);
+    }
+
+    const startedAt = Date.now();
+    if (runtimeType === 'k8s') {
+      const apiServer = String(cfg.apiServer ?? cfg.server ?? cfg.endpoint ?? '').trim();
+      const cluster = String(cfg.cluster ?? '').trim();
+      const namespace = String(cfg.namespace ?? 'default').trim();
+      const token = String(cfg.token ?? '').trim();
+      if (!apiServer) {
+        return c.json({
+          ok: false,
+          mode: 'validation',
+          message: cluster
+            ? `Cluster "${cluster}" (ns: ${namespace}) is missing an API Server URL (e.g. https://k8s.example.com:6443).`
+            : 'Missing Kubernetes API Server URL (e.g. https://k8s.example.com:6443).',
+        });
+      }
+      if (!/^https?:\/\//i.test(apiServer)) {
+        return c.json({
+          ok: false,
+          mode: 'validation',
+          message: 'API Server URL must start with http:// or https://.',
+        });
+      }
+      const url = `${apiServer.replace(/\/+$/, '')}/version`;
+      try {
+        const headers: Record<string, string> = {};
+        if (token) headers.Authorization = `Bearer ${token}`;
+        const res = await fetch(url, {
+          method: 'GET',
+          headers,
+          signal: AbortSignal.timeout(5000),
+        });
+        const latencyMs = Date.now() - startedAt;
+        if (res.ok) {
+          return c.json({
+            ok: true,
+            mode: 'live',
+            status: res.status,
+            latencyMs,
+            message: `Connected to Kubernetes API (${url}) in ${latencyMs}ms (HTTP ${res.status}).`,
+          });
+        }
+        return c.json({
+          ok: false,
+          mode: 'live',
+          status: res.status,
+          latencyMs,
+          message: `API Server reachable at ${url}, but returned HTTP ${res.status} (${latencyMs}ms). Check credentials or RBAC.`,
+        });
+      } catch (err) {
+        const latencyMs = Date.now() - startedAt;
+        return c.json({
+          ok: false,
+          mode: 'live',
+          latencyMs,
+          message: `Failed to reach ${url}: ${err instanceof Error ? err.message : 'network error'}.`,
+        });
+      }
+    }
+
+    // VM runtime validation (raw TCP/SSH sockets are not available in Workers runtime)
+    const host = String(cfg.host ?? '').trim();
+    const port = Number(cfg.port ?? 22);
+    const username = String(cfg.username ?? '').trim();
+    const deployPath = String(cfg.deployPath ?? '/opt/app').trim();
+    if (!host) {
+      return c.json({ ok: false, mode: 'validation', message: 'Missing VM host / IP address.' });
+    }
+    if (!username) {
+      return c.json({ ok: false, mode: 'validation', message: 'Missing SSH username.' });
+    }
+    if (!Number.isInteger(port) || port < 1 || port > 65535) {
+      return c.json({ ok: false, mode: 'validation', message: 'SSH port must be between 1 and 65535.' });
+    }
+    return c.json({
+      ok: true,
+      mode: 'validated',
+      latencyMs: Date.now() - startedAt,
+      message: `VM SSH configuration valid: ${username}@${host}:${port} → ${deployPath}. (Live SSH handshake runs via the deploy runner.)`,
+    });
+  });
+
   // -------------------------------------------------------------------------
   // Notify Groups
   // -------------------------------------------------------------------------
@@ -1263,6 +1359,104 @@ export function createApp(options?: CreateAppOptions) {
     });
     await store.persist();
     return c.json({ ok: true, id: group.id });
+  });
+
+  app.post('/api/notify-groups/test', async (c) => {
+    const actor = requireActor(c);
+    if (!actor) return c.json({ error: 'Unauthorized' }, 401);
+    const store = c.get('store');
+    const body = (await c.req.json()) as { name?: string; type?: string; target?: string };
+    const name = String(body.name ?? 'Test Group').trim() || 'Test Group';
+    const type = String(body.type ?? 'webhook').trim().toLowerCase();
+    const target = String(body.target ?? '').trim();
+    if (!target) {
+      return c.json({ ok: false, mode: 'validation', message: 'Target is required.' }, 400);
+    }
+
+    const startedAt = Date.now();
+    const title = `[Fluxa Test] ${name}`;
+    const msg = `Test notification triggered by ${actor.displayName} (${actor.email}) for ${type} group "${name}".`;
+
+    if (/^https?:\/\//i.test(target)) {
+      try {
+        const res = await fetch(target, {
+          method: 'POST',
+          headers: { 'content-type': 'application/json' },
+          body: JSON.stringify({
+            text: `${title}\n${msg}`,
+            msg_type: 'text',
+            content: { text: `${title}\n${msg}` },
+            title,
+            body: msg,
+          }),
+          signal: AbortSignal.timeout(5000),
+        });
+        const latencyMs = Date.now() - startedAt;
+        if (res.ok) {
+          return c.json({
+            ok: true,
+            mode: 'live',
+            status: res.status,
+            latencyMs,
+            message: `Test notification delivered to ${type} webhook in ${latencyMs}ms (HTTP ${res.status}).`,
+          });
+        }
+        return c.json({
+          ok: false,
+          mode: 'live',
+          status: res.status,
+          latencyMs,
+          message: `Webhook responded with HTTP ${res.status} (${latencyMs}ms).`,
+        });
+      } catch (err) {
+        const latencyMs = Date.now() - startedAt;
+        return c.json({
+          ok: false,
+          mode: 'live',
+          latencyMs,
+          message: `Webhook request failed: ${err instanceof Error ? err.message : 'network error'}.`,
+        });
+      }
+    }
+
+    if (type === 'email') {
+      const addrs = target.split(',').map((s) => s.trim()).filter(Boolean);
+      const valid = addrs.length > 0 && addrs.every((a) => /^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(a));
+      if (!valid) {
+        return c.json({ ok: false, mode: 'validation', message: 'Please enter valid comma-separated email addresses.' });
+      }
+      store.state.notifications.unshift({
+        id: crypto.randomUUID(),
+        title,
+        body: msg,
+        recipients: addrs,
+        channel: `email:${name}`,
+        createdAt: Date.now(),
+      });
+      await store.persist();
+      return c.json({
+        ok: true,
+        mode: 'simulated',
+        latencyMs: Date.now() - startedAt,
+        message: `Email recipients validated (${addrs.length}). Recorded as in-app test notification.`,
+      });
+    }
+
+    store.state.notifications.unshift({
+      id: crypto.randomUUID(),
+      title,
+      body: msg,
+      recipients: [target],
+      channel: `${type}:${name}`,
+      createdAt: Date.now(),
+    });
+    await store.persist();
+    return c.json({
+      ok: true,
+      mode: 'simulated',
+      latencyMs: Date.now() - startedAt,
+      message: `Target validated and recorded as in-app test notification. Use an HTTP(S) webhook URL for live delivery.`,
+    });
   });
 
   // -------------------------------------------------------------------------

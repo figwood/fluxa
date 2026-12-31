@@ -4,6 +4,7 @@ import { parseRoute, pushRoute, type AppRoute } from './router';
 import { WorkflowEditor, type WorkflowData } from './WorkflowEditor';
 import { ServiceVersionCascader } from './Cascader';
 import { SetupWizard } from './SetupWizard';
+import { EnvConfigFields, formatEnvTargetSummary } from './EnvConfigFields';
 
 type TabKey = 'statistics' | 'catalog' | 'releases' | 'workflows' | 'governance';
 
@@ -322,6 +323,10 @@ export function App() {
   const [editingServiceId, setEditingServiceId] = useState<string | null>(null);
   const [editingEnvId, setEditingEnvId] = useState<string | null>(null);
   const [editingNotifyGroupId, setEditingNotifyGroupId] = useState<string | null>(null);
+  const [envTestResult, setEnvTestResult] = useState<{ ok: boolean; message: string } | null>(null);
+  const [testingEnv, setTestingEnv] = useState(false);
+  const [ngTestResult, setNgTestResult] = useState<{ ok: boolean; message: string } | null>(null);
+  const [testingNg, setTestingNg] = useState(false);
   const [newSys, setNewSys] = useState({ code: '', name: '', description: '', ownerEmail: 'lead@fluxa.dev', envKeys: ['staging', 'prod'] as string[], notifyGroupId: '' });
   const [newEnv, setNewEnv] = useState({ key: '', name: '', runtimeType: 'k8s' as 'k8s' | 'vm', requiresApproval: false, runtimeConfigJson: '{}' });
   const [newSvc, setNewSvc] = useState({ systemId: 'sys-payments', slug: '', name: '', repoProvider: 'github', repoRef: '' });
@@ -711,6 +716,51 @@ export function App() {
       notify(`Notify group "${group.name}" deleted`);
     } catch (err) {
       notify(err instanceof Error ? err.message : 'Error deleting notify group', true);
+    }
+  }
+
+  async function handleTestEnvironment(runtimeType: 'k8s' | 'vm', runtimeConfigJson: string, inModal = false) {
+    if (inModal) {
+      setTestingEnv(true);
+      setEnvTestResult(null);
+    }
+    try {
+      const res = await apiRequest<{ ok: boolean; message: string }>('/api/environments/test', {
+        method: 'POST',
+        body: JSON.stringify({ runtimeType, runtimeConfigJson }),
+      });
+      if (inModal) setEnvTestResult({ ok: res.ok, message: res.message });
+      notify(res.message, !res.ok);
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : 'Environment connection test failed';
+      if (inModal) setEnvTestResult({ ok: false, message: msg });
+      notify(msg, true);
+    } finally {
+      if (inModal) setTestingEnv(false);
+    }
+  }
+
+  async function handleTestNotifyGroup(
+    target: { name: string; type: NotifyChannelType; target: string },
+    inModal = false,
+  ) {
+    if (inModal) {
+      setTestingNg(true);
+      setNgTestResult(null);
+    }
+    try {
+      const res = await apiRequest<{ ok: boolean; message: string }>('/api/notify-groups/test', {
+        method: 'POST',
+        body: JSON.stringify(target),
+      });
+      if (inModal) setNgTestResult({ ok: res.ok, message: res.message });
+      notify(res.message, !res.ok);
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : 'Notify group test failed';
+      if (inModal) setNgTestResult({ ok: false, message: msg });
+      notify(msg, true);
+    } finally {
+      if (inModal) setTestingNg(false);
     }
   }
 
@@ -1620,6 +1670,7 @@ export function App() {
                         className="btn btn-primary"
                         onClick={() => {
                           setEditingEnvId(null);
+                          setEnvTestResult(null);
                           setNewEnv({ key: '', name: '', runtimeType: 'k8s', requiresApproval: false, runtimeConfigJson: '{}' });
                           setShowAddEnvModal(true);
                         }}
@@ -1636,7 +1687,7 @@ export function App() {
                             <th>Runtime</th>
                             <th>Approval</th>
                             <th>Target Config</th>
-                            <th style={{ width: 150 }}>Actions</th>
+                            <th style={{ width: 220 }}>Actions</th>
                           </tr>
                         </thead>
                         <tbody>
@@ -1650,10 +1701,24 @@ export function App() {
                                 </span>
                               </td>
                               <td>{env.requiresApproval ? 'Required' : 'No'}</td>
-                              <td className="mono muted">{env.runtimeConfigJson ?? '{}'}</td>
+                              <td className="mono muted">{formatEnvTargetSummary(env.runtimeType, env.runtimeConfigJson)}</td>
                               <td>
                                 <div className="row" style={{ gap: 6 }}>
-                                  <button type="button" className="btn btn-sm" onClick={() => handleEditEnvironment(env)}>
+                                  <button
+                                    type="button"
+                                    className="btn btn-sm"
+                                    onClick={() => handleTestEnvironment(env.runtimeType === 'vm' ? 'vm' : 'k8s', env.runtimeConfigJson ?? '{}', false)}
+                                  >
+                                    Test
+                                  </button>
+                                  <button
+                                    type="button"
+                                    className="btn btn-sm"
+                                    onClick={() => {
+                                      setEnvTestResult(null);
+                                      handleEditEnvironment(env);
+                                    }}
+                                  >
                                     Edit
                                   </button>
                                   <button type="button" className="btn btn-sm btn-danger" onClick={() => handleDeleteEnvironment(env)}>
@@ -1825,20 +1890,52 @@ export function App() {
                             <option value="vm">Virtual Machine (vm)</option>
                           </select>
                         </div>
-                        <div className="field" style={{ display: 'flex', alignItems: 'flex-end', paddingBottom: 6 }}>
+                        <div className="field" style={{ display: 'flex', flexDirection: 'column', justifyContent: 'flex-end', paddingBottom: 4 }}>
                           <label className="row" style={{ cursor: 'pointer' }}>
                             <input type="checkbox" checked={newEnv.requiresApproval} onChange={(e) => setNewEnv({ ...newEnv, requiresApproval: e.target.checked })} />
                             <span>Requires Approval</span>
                           </label>
+                          <div className="muted" style={{ fontSize: 11, marginTop: 2 }}>
+                            Marks deployments to this environment as requiring manual approval.
+                          </div>
                         </div>
-                        <div className="field" style={{ gridColumn: '1 / -1' }}>
-                          <label>Config JSON</label>
-                          <input className="input mono" placeholder='{"cluster":"prod-k8s","namespace":"default"}' value={newEnv.runtimeConfigJson} onChange={(e) => setNewEnv({ ...newEnv, runtimeConfigJson: e.target.value })} />
-                        </div>
+                        <EnvConfigFields
+                          runtimeType={newEnv.runtimeType}
+                          runtimeConfigJson={newEnv.runtimeConfigJson}
+                          onChange={(runtimeConfigJson) => {
+                            setEnvTestResult(null);
+                            setNewEnv({ ...newEnv, runtimeConfigJson });
+                          }}
+                        />
+                        {envTestResult && (
+                          <div
+                            style={{
+                              gridColumn: '1 / -1',
+                              padding: '8px 12px',
+                              borderRadius: 8,
+                              fontSize: 12,
+                              background: envTestResult.ok ? 'rgba(16, 185, 129, 0.12)' : 'rgba(239, 68, 68, 0.12)',
+                              color: envTestResult.ok ? '#065f46' : '#991b1b',
+                              border: `1px solid ${envTestResult.ok ? 'rgba(16, 185, 129, 0.3)' : 'rgba(239, 68, 68, 0.3)'}`,
+                            }}
+                          >
+                            {envTestResult.message}
+                          </div>
+                        )}
                       </div>
-                      <div className="modal-footer" style={{ display: 'flex', justifyContent: 'flex-end', gap: 8, marginTop: 16 }}>
-                        <button type="button" className="btn" onClick={() => { setShowAddEnvModal(false); setEditingEnvId(null); }}>Cancel</button>
-                        <button type="submit" className="btn btn-primary">{editingEnvId ? 'Save Changes' : 'Add Environment'}</button>
+                      <div className="modal-footer" style={{ display: 'flex', justifyContent: 'space-between', gap: 8, marginTop: 16 }}>
+                        <button
+                          type="button"
+                          className="btn"
+                          disabled={testingEnv}
+                          onClick={() => handleTestEnvironment(newEnv.runtimeType, newEnv.runtimeConfigJson, true)}
+                        >
+                          {testingEnv ? 'Testing...' : 'Test Connection'}
+                        </button>
+                        <div className="row" style={{ gap: 8 }}>
+                          <button type="button" className="btn" onClick={() => { setShowAddEnvModal(false); setEditingEnvId(null); setEnvTestResult(null); }}>Cancel</button>
+                          <button type="submit" className="btn btn-primary">{editingEnvId ? 'Save Changes' : 'Add Environment'}</button>
+                        </div>
                       </div>
                     </form>
                   </div>
@@ -1899,6 +1996,7 @@ export function App() {
                             className="btn btn-primary"
                             onClick={() => {
                               setEditingNotifyGroupId(null);
+                              setNgTestResult(null);
                               setNewNotifyGroup({ name: '', type: 'slack', target: '', description: '', enabled: true });
                               setShowNotifyGroupModal(true);
                             }}
@@ -1915,7 +2013,7 @@ export function App() {
                               <th>Type</th>
                               <th>Target</th>
                               <th>Status</th>
-                              <th style={{ width: 150 }}>Actions</th>
+                              <th style={{ width: 220 }}>Actions</th>
                             </tr>
                           </thead>
                           <tbody>
@@ -1945,7 +2043,21 @@ export function App() {
                                     </td>
                                     <td>
                                       <div className="row" style={{ gap: 6 }}>
-                                        <button type="button" className="btn btn-sm" onClick={() => handleEditNotifyGroup(ng)}>
+                                        <button
+                                          type="button"
+                                          className="btn btn-sm"
+                                          onClick={() => handleTestNotifyGroup({ name: ng.name, type: ng.type, target: ng.target }, false)}
+                                        >
+                                          Test
+                                        </button>
+                                        <button
+                                          type="button"
+                                          className="btn btn-sm"
+                                          onClick={() => {
+                                            setNgTestResult(null);
+                                            handleEditNotifyGroup(ng);
+                                          }}
+                                        >
                                           Edit
                                         </button>
                                         <button type="button" className="btn btn-sm btn-danger" onClick={() => handleDeleteNotifyGroup(ng)}>
@@ -1967,11 +2079,11 @@ export function App() {
                 {showNotifyGroupModal && (() => {
                   const selectedMeta = NOTIFY_CHANNEL_OPTIONS.find((o) => o.value === newNotifyGroup.type);
                   return (
-                    <div className="modal-backdrop" onClick={() => { setShowNotifyGroupModal(false); setEditingNotifyGroupId(null); }}>
+                    <div className="modal-backdrop" onClick={() => { setShowNotifyGroupModal(false); setEditingNotifyGroupId(null); setNgTestResult(null); }}>
                       <form className="modal" onClick={(e) => e.stopPropagation()} onSubmit={handleSaveNotifyGroup}>
                         <div className="modal-header">
                           <h3 className="modal-title">{editingNotifyGroupId ? 'Edit Notify Group' : 'Add Notify Group'}</h3>
-                          <button type="button" className="btn btn-sm" onClick={() => { setShowNotifyGroupModal(false); setEditingNotifyGroupId(null); }}>Close</button>
+                          <button type="button" className="btn btn-sm" onClick={() => { setShowNotifyGroupModal(false); setEditingNotifyGroupId(null); setNgTestResult(null); }}>Close</button>
                         </div>
                         <div className="form-grid" style={{ display: 'grid', gridTemplateColumns: 'repeat(2, minmax(0, 1fr))', gap: 12 }}>
                           <div className="field">
@@ -1990,7 +2102,10 @@ export function App() {
                               className="select"
                               style={{ width: '100%' }}
                               value={newNotifyGroup.type}
-                              onChange={(e) => setNewNotifyGroup({ ...newNotifyGroup, type: e.target.value as NotifyChannelType })}
+                              onChange={(e) => {
+                                setNgTestResult(null);
+                                setNewNotifyGroup({ ...newNotifyGroup, type: e.target.value as NotifyChannelType });
+                              }}
                             >
                               {NOTIFY_CHANNEL_OPTIONS.map((opt) => (
                                 <option key={opt.value} value={opt.value}>
@@ -2005,7 +2120,10 @@ export function App() {
                               className="input mono"
                               placeholder={selectedMeta?.placeholder ?? 'Target endpoint or recipient list'}
                               value={newNotifyGroup.target}
-                              onChange={(e) => setNewNotifyGroup({ ...newNotifyGroup, target: e.target.value })}
+                              onChange={(e) => {
+                                setNgTestResult(null);
+                                setNewNotifyGroup({ ...newNotifyGroup, target: e.target.value });
+                              }}
                               required
                             />
                           </div>
@@ -2028,10 +2146,35 @@ export function App() {
                               <span>Enabled</span>
                             </label>
                           </div>
+                          {ngTestResult && (
+                            <div
+                              style={{
+                                gridColumn: '1 / -1',
+                                padding: '8px 12px',
+                                borderRadius: 8,
+                                fontSize: 12,
+                                background: ngTestResult.ok ? 'rgba(16, 185, 129, 0.12)' : 'rgba(239, 68, 68, 0.12)',
+                                color: ngTestResult.ok ? '#065f46' : '#991b1b',
+                                border: `1px solid ${ngTestResult.ok ? 'rgba(16, 185, 129, 0.3)' : 'rgba(239, 68, 68, 0.3)'}`,
+                              }}
+                            >
+                              {ngTestResult.message}
+                            </div>
+                          )}
                         </div>
-                        <div className="modal-footer" style={{ display: 'flex', justifyContent: 'flex-end', gap: 8, marginTop: 16 }}>
-                          <button type="button" className="btn" onClick={() => { setShowNotifyGroupModal(false); setEditingNotifyGroupId(null); }}>Cancel</button>
-                          <button type="submit" className="btn btn-primary">{editingNotifyGroupId ? 'Save Changes' : 'Add Notify Group'}</button>
+                        <div className="modal-footer" style={{ display: 'flex', justifyContent: 'space-between', gap: 8, marginTop: 16 }}>
+                          <button
+                            type="button"
+                            className="btn"
+                            disabled={testingNg || !newNotifyGroup.target.trim()}
+                            onClick={() => handleTestNotifyGroup({ name: newNotifyGroup.name, type: newNotifyGroup.type, target: newNotifyGroup.target }, true)}
+                          >
+                            {testingNg ? 'Testing...' : 'Test Notification'}
+                          </button>
+                          <div className="row" style={{ gap: 8 }}>
+                            <button type="button" className="btn" onClick={() => { setShowNotifyGroupModal(false); setEditingNotifyGroupId(null); setNgTestResult(null); }}>Cancel</button>
+                            <button type="submit" className="btn btn-primary">{editingNotifyGroupId ? 'Save Changes' : 'Add Notify Group'}</button>
+                          </div>
                         </div>
                       </form>
                     </div>

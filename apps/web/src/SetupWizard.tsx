@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useState } from 'react';
 import { apiRequest, setStoredToken } from './api';
+import { EnvConfigFields, formatEnvTargetSummary } from './EnvConfigFields';
 
 type NotifyChannelType =
   | 'slack'
@@ -47,6 +48,7 @@ interface EnvOption {
   name: string;
   runtimeType?: 'k8s' | 'vm';
   requiresApproval: boolean;
+  runtimeConfigJson?: string;
 }
 
 interface NotifyGroupOption {
@@ -108,7 +110,9 @@ export function SetupWizard({ needsAdmin, onNotify, onComplete, onAdminCreated, 
   const [adminForm, setAdminForm] = useState({ displayName: '', email: '', password: '', confirmPassword: '' });
   const [showAdminPassword, setShowAdminPassword] = useState(false);
   const [memberForm, setMemberForm] = useState({ displayName: '', email: '', password: '', roleId: 'role-developer' });
-  const [envForm, setEnvForm] = useState({ key: '', name: '', runtimeType: 'k8s' as 'k8s' | 'vm', requiresApproval: false });
+  const [envForm, setEnvForm] = useState({ key: '', name: '', runtimeType: 'k8s' as 'k8s' | 'vm', requiresApproval: false, runtimeConfigJson: '{}' });
+  const [envTestResult, setEnvTestResult] = useState<{ ok: boolean; message: string } | null>(null);
+  const [ngTestResult, setNgTestResult] = useState<{ ok: boolean; message: string } | null>(null);
   const [ngForm, setNgForm] = useState<{ name: string; type: NotifyChannelType; target: string; description: string }>({
     name: '',
     type: 'slack',
@@ -229,15 +233,38 @@ export function SetupWizard({ needsAdmin, onNotify, onComplete, onAdminCreated, 
     }
   }
 
-  async function handleAddEnvironment(payload: { key: string; name: string; runtimeType: 'k8s' | 'vm'; requiresApproval: boolean }) {
+  async function handleAddEnvironment(payload: { key: string; name: string; runtimeType: 'k8s' | 'vm'; requiresApproval: boolean; runtimeConfigJson?: string }) {
     setBusy(true);
     try {
-      await apiRequest('/api/environments', { method: 'POST', body: JSON.stringify({ ...payload, runtimeConfigJson: '{}' }) });
-      setEnvForm({ key: '', name: '', runtimeType: 'k8s', requiresApproval: false });
+      await apiRequest('/api/environments', {
+        method: 'POST',
+        body: JSON.stringify({ ...payload, runtimeConfigJson: payload.runtimeConfigJson ?? '{}' }),
+      });
+      setEnvForm({ key: '', name: '', runtimeType: 'k8s', requiresApproval: false, runtimeConfigJson: '{}' });
+      setEnvTestResult(null);
       onNotify(`Environment "${payload.key}" created`);
       await loadWizardData();
     } catch (err) {
       onNotify(err instanceof Error ? err.message : 'Failed to create environment', true);
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  async function handleTestEnvironment(runtimeType: 'k8s' | 'vm', runtimeConfigJson: string) {
+    setBusy(true);
+    setEnvTestResult(null);
+    try {
+      const res = await apiRequest<{ ok: boolean; message: string }>('/api/environments/test', {
+        method: 'POST',
+        body: JSON.stringify({ runtimeType, runtimeConfigJson }),
+      });
+      setEnvTestResult({ ok: res.ok, message: res.message });
+      onNotify(res.message, !res.ok);
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : 'Environment test failed';
+      setEnvTestResult({ ok: false, message: msg });
+      onNotify(msg, true);
     } finally {
       setBusy(false);
     }
@@ -249,10 +276,30 @@ export function SetupWizard({ needsAdmin, onNotify, onComplete, onAdminCreated, 
     try {
       await apiRequest('/api/notify-groups', { method: 'POST', body: JSON.stringify({ ...ngForm, enabled: true }) });
       setNgForm({ name: '', type: 'slack', target: '', description: '' });
+      setNgTestResult(null);
       onNotify('Notify group created');
       await loadWizardData();
     } catch (err) {
       onNotify(err instanceof Error ? err.message : 'Failed to create notify group', true);
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  async function handleTestNotifyGroup(payload: { name: string; type: NotifyChannelType; target: string }) {
+    setBusy(true);
+    setNgTestResult(null);
+    try {
+      const res = await apiRequest<{ ok: boolean; message: string }>('/api/notify-groups/test', {
+        method: 'POST',
+        body: JSON.stringify(payload),
+      });
+      setNgTestResult({ ok: res.ok, message: res.message });
+      onNotify(res.message, !res.ok);
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : 'Notify group test failed';
+      setNgTestResult({ ok: false, message: msg });
+      onNotify(msg, true);
     } finally {
       setBusy(false);
     }
@@ -563,29 +610,74 @@ export function SetupWizard({ needsAdmin, onNotify, onComplete, onAdminCreated, 
                     <option value="vm">Virtual Machine (vm)</option>
                   </select>
                 </div>
-                <div className="field" style={{ display: 'flex', alignItems: 'flex-end', paddingBottom: 6 }}>
+                <div className="field" style={{ display: 'flex', flexDirection: 'column', justifyContent: 'flex-end', paddingBottom: 4 }}>
                   <label className="row" style={{ cursor: 'pointer' }}>
                     <input type="checkbox" checked={envForm.requiresApproval} onChange={(e) => setEnvForm({ ...envForm, requiresApproval: e.target.checked })} />
                     <span>Requires Approval</span>
                   </label>
+                  <div className="muted" style={{ fontSize: 11, marginTop: 2 }}>
+                    Marks deployments to this environment as requiring manual approval.
+                  </div>
                 </div>
+                <EnvConfigFields
+                  runtimeType={envForm.runtimeType}
+                  runtimeConfigJson={envForm.runtimeConfigJson}
+                  onChange={(runtimeConfigJson) => {
+                    setEnvTestResult(null);
+                    setEnvForm({ ...envForm, runtimeConfigJson });
+                  }}
+                />
+                {envTestResult && (
+                  <div
+                    style={{
+                      gridColumn: '1 / -1',
+                      padding: '8px 12px',
+                      borderRadius: 8,
+                      fontSize: 12,
+                      background: envTestResult.ok ? 'rgba(16, 185, 129, 0.12)' : 'rgba(239, 68, 68, 0.12)',
+                      color: envTestResult.ok ? '#065f46' : '#991b1b',
+                      border: `1px solid ${envTestResult.ok ? 'rgba(16, 185, 129, 0.3)' : 'rgba(239, 68, 68, 0.3)'}`,
+                    }}
+                  >
+                    {envTestResult.message}
+                  </div>
+                )}
               </div>
-              <div className="row" style={{ justifyContent: 'flex-end', marginTop: 12 }}>
+              <div className="row" style={{ justifyContent: 'space-between', marginTop: 12 }}>
+                <button
+                  type="button"
+                  className="btn btn-sm"
+                  disabled={busy}
+                  onClick={() => handleTestEnvironment(envForm.runtimeType, envForm.runtimeConfigJson)}
+                >
+                  Test Connection
+                </button>
                 <button type="submit" className="btn btn-primary btn-sm" disabled={busy}>+ Add Environment</button>
               </div>
             </form>
             <div className="table-wrap" style={{ marginBottom: 16 }}>
               <table>
-                <thead><tr><th>Key</th><th>Name</th><th>Runtime</th><th>Approval</th></tr></thead>
+                <thead><tr><th>Key</th><th>Name</th><th>Runtime</th><th>Target Config</th><th>Approval</th><th style={{ width: 80 }}>Action</th></tr></thead>
                 <tbody>
                   {environments.length === 0 ? (
-                    <tr><td colSpan={4} className="muted" style={{ textAlign: 'center', padding: 16 }}>No environments added yet.</td></tr>
+                    <tr><td colSpan={6} className="muted" style={{ textAlign: 'center', padding: 16 }}>No environments added yet.</td></tr>
                   ) : environments.map((ev) => (
                     <tr key={ev.id}>
                       <td className="mono">{ev.key}</td>
                       <td>{ev.name}</td>
                       <td><span className={`badge ${ev.runtimeType === 'vm' ? 'badge-warning' : 'badge-primary'}`}>{ev.runtimeType === 'vm' ? 'VM' : 'K8s'}</span></td>
+                      <td className="mono muted">{formatEnvTargetSummary(ev.runtimeType, ev.runtimeConfigJson)}</td>
                       <td>{ev.requiresApproval ? 'Required' : 'No'}</td>
+                      <td>
+                        <button
+                          type="button"
+                          className="btn btn-sm"
+                          disabled={busy}
+                          onClick={() => handleTestEnvironment(ev.runtimeType === 'vm' ? 'vm' : 'k8s', ev.runtimeConfigJson ?? '{}')}
+                        >
+                          Test
+                        </button>
+                      </td>
                     </tr>
                   ))}
                 </tbody>
@@ -612,30 +704,63 @@ export function SetupWizard({ needsAdmin, onNotify, onComplete, onAdminCreated, 
                 </div>
                 <div className="field">
                   <label>Channel Type</label>
-                  <select className="select" style={{ width: '100%' }} value={ngForm.type} onChange={(e) => setNgForm({ ...ngForm, type: e.target.value as NotifyChannelType })}>
+                  <select className="select" style={{ width: '100%' }} value={ngForm.type} onChange={(e) => { setNgTestResult(null); setNgForm({ ...ngForm, type: e.target.value as NotifyChannelType }); }}>
                     {NOTIFY_CHANNEL_OPTIONS.map((opt) => <option key={opt.value} value={opt.value}>{opt.label}</option>)}
                   </select>
                 </div>
                 <div className="field" style={{ gridColumn: '1 / -1' }}>
                   <label>Target</label>
-                  <input className="input mono" placeholder={selectedNgMeta?.placeholder ?? ''} value={ngForm.target} onChange={(e) => setNgForm({ ...ngForm, target: e.target.value })} required />
+                  <input className="input mono" placeholder={selectedNgMeta?.placeholder ?? ''} value={ngForm.target} onChange={(e) => { setNgTestResult(null); setNgForm({ ...ngForm, target: e.target.value }); }} required />
                 </div>
+                {ngTestResult && (
+                  <div
+                    style={{
+                      gridColumn: '1 / -1',
+                      padding: '8px 12px',
+                      borderRadius: 8,
+                      fontSize: 12,
+                      background: ngTestResult.ok ? 'rgba(16, 185, 129, 0.12)' : 'rgba(239, 68, 68, 0.12)',
+                      color: ngTestResult.ok ? '#065f46' : '#991b1b',
+                      border: `1px solid ${ngTestResult.ok ? 'rgba(16, 185, 129, 0.3)' : 'rgba(239, 68, 68, 0.3)'}`,
+                    }}
+                  >
+                    {ngTestResult.message}
+                  </div>
+                )}
               </div>
-              <div className="row" style={{ justifyContent: 'flex-end', marginTop: 12 }}>
+              <div className="row" style={{ justifyContent: 'space-between', marginTop: 12 }}>
+                <button
+                  type="button"
+                  className="btn btn-sm"
+                  disabled={busy || !ngForm.target.trim()}
+                  onClick={() => handleTestNotifyGroup({ name: ngForm.name, type: ngForm.type, target: ngForm.target })}
+                >
+                  Test Notification
+                </button>
                 <button type="submit" className="btn btn-primary btn-sm" disabled={busy}>+ Add Notify Group</button>
               </div>
             </form>
             <div className="table-wrap" style={{ marginBottom: 16 }}>
               <table>
-                <thead><tr><th>Name</th><th>Type</th><th>Target</th></tr></thead>
+                <thead><tr><th>Name</th><th>Type</th><th>Target</th><th style={{ width: 80 }}>Action</th></tr></thead>
                 <tbody>
                   {notifyGroups.length === 0 ? (
-                    <tr><td colSpan={3} className="muted" style={{ textAlign: 'center', padding: 16 }}>No notify groups added yet (optional).</td></tr>
+                    <tr><td colSpan={4} className="muted" style={{ textAlign: 'center', padding: 16 }}>No notify groups added yet (optional).</td></tr>
                   ) : notifyGroups.map((ng) => (
                     <tr key={ng.id}>
                       <td><strong>{ng.name}</strong></td>
                       <td><span className="badge badge-primary">{ng.type}</span></td>
                       <td className="mono muted">{ng.target}</td>
+                      <td>
+                        <button
+                          type="button"
+                          className="btn btn-sm"
+                          disabled={busy}
+                          onClick={() => handleTestNotifyGroup({ name: ng.name, type: ng.type, target: ng.target })}
+                        >
+                          Test
+                        </button>
+                      </td>
                     </tr>
                   ))}
                 </tbody>

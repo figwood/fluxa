@@ -853,6 +853,33 @@ export function createApp(options?: CreateAppOptions) {
     return c.json(env);
   });
 
+  app.delete('/api/environments/:id', async (c) => {
+    const actor = requireActor(c);
+    if (!actor) return c.json({ error: 'Unauthorized' }, 401);
+    const store = c.get('store');
+    const idOrKey = c.req.param('id');
+    const idx = store.state.environments.findIndex((e) => e.id === idOrKey || e.key === idOrKey);
+    if (idx === -1) return c.json({ error: 'Environment not found' }, 404);
+    const env = store.state.environments[idx]!;
+    if (store.state.systems.some((s) => (s.envKeys ?? []).includes(env.key))) {
+      return c.json({ error: `Environment "${env.key}" is referenced by one or more systems` }, 409);
+    }
+    if (store.state.releases.some((r) => r.envKey === env.key)) {
+      return c.json({ error: `Environment "${env.key}" is referenced by existing releases` }, 409);
+    }
+    store.state.environments.splice(idx, 1);
+    store.recordAudit({
+      entityType: 'environment',
+      entityId: env.id,
+      action: 'environment:delete',
+      actorEmail: actor.email,
+      beforeJson: JSON.stringify(env),
+      afterJson: null,
+    });
+    await store.persist();
+    return c.json({ ok: true, id: env.id });
+  });
+
   // -------------------------------------------------------------------------
   // Systems & Members
   // -------------------------------------------------------------------------
@@ -941,6 +968,34 @@ export function createApp(options?: CreateAppOptions) {
     });
     await store.persist();
     return c.json(sys);
+  });
+
+  app.delete('/api/systems/:id', async (c) => {
+    const actor = requireActor(c);
+    if (!actor) return c.json({ error: 'Unauthorized' }, 401);
+    const store = c.get('store');
+    const id = c.req.param('id');
+    const idx = store.state.systems.findIndex((s) => s.id === id);
+    if (idx === -1) return c.json({ error: 'System not found' }, 404);
+    const sys = store.state.systems[idx]!;
+    if (store.state.services.some((s) => s.systemId === sys.id)) {
+      return c.json({ error: `System "${sys.name}" still contains services. Delete or move them first.` }, 409);
+    }
+    if (store.state.releases.some((r) => r.systemId === sys.id)) {
+      return c.json({ error: `System "${sys.name}" is referenced by existing releases` }, 409);
+    }
+    store.state.systems.splice(idx, 1);
+    store.state.systemMembers = store.state.systemMembers.filter((m) => m.systemId !== sys.id);
+    store.recordAudit({
+      entityType: 'system',
+      entityId: sys.id,
+      action: 'system:delete',
+      actorEmail: actor.email,
+      beforeJson: JSON.stringify(sys),
+      afterJson: null,
+    });
+    await store.persist();
+    return c.json({ ok: true, id: sys.id });
   });
 
   app.post('/api/systems/:id/members', async (c) => {
@@ -1068,6 +1123,31 @@ export function createApp(options?: CreateAppOptions) {
     });
     await store.persist();
     return c.json(service);
+  });
+
+  app.delete('/api/services/:id', async (c) => {
+    const actor = requireActor(c);
+    if (!actor) return c.json({ error: 'Unauthorized' }, 401);
+    const store = c.get('store');
+    const idOrSlug = c.req.param('id');
+    const idx = store.state.services.findIndex((s) => s.id === idOrSlug || s.slug === idOrSlug);
+    if (idx === -1) return c.json({ error: 'Service not found' }, 404);
+    const service = store.state.services[idx]!;
+    if (store.state.releaseItems.some((ri) => ri.serviceId === service.id)) {
+      return c.json({ error: `Service "${service.slug}" is referenced by existing releases` }, 409);
+    }
+    store.state.services.splice(idx, 1);
+    store.state.serviceEnvStates = store.state.serviceEnvStates.filter((st) => st.serviceId !== service.id);
+    store.recordAudit({
+      entityType: 'service',
+      entityId: service.id,
+      action: 'service:delete',
+      actorEmail: actor.email,
+      beforeJson: JSON.stringify(service),
+      afterJson: null,
+    });
+    await store.persist();
+    return c.json({ ok: true, id: service.id });
   });
 
   app.get('/api/services/:slug/tags', async (c) => {

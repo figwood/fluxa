@@ -274,6 +274,9 @@ export function App() {
   const [showAddSystemModal, setShowAddSystemModal] = useState(false);
   const [showAddServiceModal, setShowAddServiceModal] = useState(false);
   const [showAddEnvModal, setShowAddEnvModal] = useState(false);
+  const [editingSystemId, setEditingSystemId] = useState<string | null>(null);
+  const [editingServiceId, setEditingServiceId] = useState<string | null>(null);
+  const [editingEnvId, setEditingEnvId] = useState<string | null>(null);
   const [newSys, setNewSys] = useState({ code: '', name: '', description: '', ownerEmail: 'lead@fluxa.dev', envKeys: ['staging', 'prod'] as string[], notifyGroupId: '' });
   const [newEnv, setNewEnv] = useState({ key: '', name: '', runtimeType: 'k8s' as 'k8s' | 'vm', requiresApproval: false, runtimeConfigJson: '{}' });
   const [newSvc, setNewSvc] = useState({ systemId: 'sys-payments', slug: '', name: '', repoProvider: 'github', repoRef: '' });
@@ -448,39 +451,130 @@ export function App() {
   async function handleCreateSystem(e: React.FormEvent) {
     e.preventDefault();
     try {
-      await apiRequest('/api/systems', { method: 'POST', body: JSON.stringify(newSys) });
+      if (editingSystemId) {
+        await apiRequest(`/api/systems/${editingSystemId}`, { method: 'PATCH', body: JSON.stringify(newSys) });
+        notify('System updated');
+      } else {
+        await apiRequest('/api/systems', { method: 'POST', body: JSON.stringify(newSys) });
+        notify('System created');
+      }
       setNewSys({ code: '', name: '', description: '', ownerEmail: 'lead@fluxa.dev', envKeys: ['staging', 'prod'], notifyGroupId: '' });
+      setEditingSystemId(null);
       setShowAddSystemModal(false);
       await refreshAll();
-      notify('System created');
     } catch (err) {
-      notify(err instanceof Error ? err.message : 'Error creating system', true);
+      notify(err instanceof Error ? err.message : 'Error saving system', true);
+    }
+  }
+
+  function handleEditSystem(sys: SystemItem) {
+    setEditingSystemId(sys.id);
+    setNewSys({
+      code: sys.code,
+      name: sys.name,
+      description: sys.description ?? '',
+      ownerEmail: sys.ownerEmail,
+      envKeys: [...(sys.envKeys ?? [])],
+      notifyGroupId: sys.notifyGroupId ?? '',
+    });
+    setShowAddSystemModal(true);
+  }
+
+  async function handleDeleteSystem(sys: SystemItem) {
+    if (!window.confirm(`Delete system "${sys.name}"?`)) return;
+    try {
+      await apiRequest(`/api/systems/${sys.id}`, { method: 'DELETE' });
+      if (catalogServiceSystemFilter === sys.id) setCatalogServiceSystemFilter('');
+      await refreshAll();
+      notify(`System "${sys.name}" deleted`);
+    } catch (err) {
+      notify(err instanceof Error ? err.message : 'Error deleting system', true);
     }
   }
 
   async function handleCreateEnvironment(e: React.FormEvent) {
     e.preventDefault();
     try {
-      await apiRequest('/api/environments', { method: 'POST', body: JSON.stringify(newEnv) });
+      if (editingEnvId) {
+        const { key: _key, ...updatePayload } = newEnv;
+        await apiRequest(`/api/environments/${editingEnvId}`, { method: 'PATCH', body: JSON.stringify(updatePayload) });
+        notify('Environment updated');
+      } else {
+        await apiRequest('/api/environments', { method: 'POST', body: JSON.stringify(newEnv) });
+        notify('Environment created');
+      }
       setNewEnv({ key: '', name: '', runtimeType: 'k8s', requiresApproval: false, runtimeConfigJson: '{}' });
+      setEditingEnvId(null);
       setShowAddEnvModal(false);
       await refreshAll();
-      notify('Environment created');
     } catch (err) {
-      notify(err instanceof Error ? err.message : 'Error creating environment', true);
+      notify(err instanceof Error ? err.message : 'Error saving environment', true);
+    }
+  }
+
+  function handleEditEnvironment(env: EnvItem) {
+    setEditingEnvId(env.id);
+    setNewEnv({
+      key: env.key,
+      name: env.name,
+      runtimeType: env.runtimeType === 'vm' ? 'vm' : 'k8s',
+      requiresApproval: Boolean(env.requiresApproval),
+      runtimeConfigJson: env.runtimeConfigJson ?? '{}',
+    });
+    setShowAddEnvModal(true);
+  }
+
+  async function handleDeleteEnvironment(env: EnvItem) {
+    if (!window.confirm(`Delete environment "${env.name}" (${env.key})?`)) return;
+    try {
+      await apiRequest(`/api/environments/${env.id}`, { method: 'DELETE' });
+      await refreshAll();
+      notify(`Environment "${env.key}" deleted`);
+    } catch (err) {
+      notify(err instanceof Error ? err.message : 'Error deleting environment', true);
     }
   }
 
   async function handleCreateService(e: React.FormEvent) {
     e.preventDefault();
     try {
-      await apiRequest('/api/services', { method: 'POST', body: JSON.stringify(newSvc) });
+      if (editingServiceId) {
+        const { systemId: _systemId, ...updatePayload } = newSvc;
+        await apiRequest(`/api/services/${editingServiceId}`, { method: 'PATCH', body: JSON.stringify(updatePayload) });
+        notify('Service updated');
+      } else {
+        await apiRequest('/api/services', { method: 'POST', body: JSON.stringify(newSvc) });
+        notify('Service created');
+      }
       setNewSvc({ ...newSvc, slug: '', name: '', repoRef: '' });
+      setEditingServiceId(null);
       setShowAddServiceModal(false);
       await refreshAll();
-      notify('Service created');
     } catch (err) {
-      notify(err instanceof Error ? err.message : 'Error creating service', true);
+      notify(err instanceof Error ? err.message : 'Error saving service', true);
+    }
+  }
+
+  function handleEditService(svc: ServiceItem) {
+    setEditingServiceId(svc.id);
+    setNewSvc({
+      systemId: svc.systemId,
+      slug: svc.slug,
+      name: svc.name,
+      repoProvider: svc.repoProvider,
+      repoRef: svc.repoRef ?? '',
+    });
+    setShowAddServiceModal(true);
+  }
+
+  async function handleDeleteService(svc: ServiceItem) {
+    if (!window.confirm(`Delete service "${svc.name}" (${svc.slug})?`)) return;
+    try {
+      await apiRequest(`/api/services/${svc.id}`, { method: 'DELETE' });
+      await refreshAll();
+      notify(`Service "${svc.slug}" deleted`);
+    } catch (err) {
+      notify(err instanceof Error ? err.message : 'Error deleting service', true);
     }
   }
 
@@ -1068,7 +1162,11 @@ export function App() {
                         <button
                           type="button"
                           className="btn btn-primary"
-                          onClick={() => setShowAddSystemModal(true)}
+                          onClick={() => {
+                            setEditingSystemId(null);
+                            setNewSys({ code: '', name: '', description: '', ownerEmail: 'lead@fluxa.dev', envKeys: ['staging', 'prod'], notifyGroupId: '' });
+                            setShowAddSystemModal(true);
+                          }}
                         >
                           + Add System
                         </button>
@@ -1085,12 +1183,13 @@ export function App() {
                             <th>Notify Group</th>
                             <th>Services</th>
                             <th>Members</th>
+                            <th style={{ width: 150 }}>Actions</th>
                           </tr>
                         </thead>
                         <tbody>
                           {filteredSystems.length === 0 ? (
                             <tr>
-                              <td colSpan={7} className="muted" style={{ textAlign: 'center', padding: 24 }}>
+                              <td colSpan={8} className="muted" style={{ textAlign: 'center', padding: 24 }}>
                                 No systems match your search.
                               </td>
                             </tr>
@@ -1128,6 +1227,16 @@ export function App() {
                                     {sys.members.map((m) => (
                                       <span key={m.id} className="badge">{m.userEmail}: {m.roleName}</span>
                                     ))}
+                                  </div>
+                                </td>
+                                <td>
+                                  <div className="row" style={{ gap: 6 }}>
+                                    <button type="button" className="btn btn-sm" onClick={() => handleEditSystem(sys)}>
+                                      Edit
+                                    </button>
+                                    <button type="button" className="btn btn-sm btn-danger" onClick={() => handleDeleteSystem(sys)}>
+                                      Delete
+                                    </button>
                                   </div>
                                 </td>
                               </tr>
@@ -1178,9 +1287,14 @@ export function App() {
                           type="button"
                           className="btn btn-primary"
                           onClick={() => {
-                            if (catalogServiceSystemFilter) {
-                              setNewSvc((prev) => ({ ...prev, systemId: catalogServiceSystemFilter }));
-                            }
+                            setEditingServiceId(null);
+                            setNewSvc({
+                              systemId: catalogServiceSystemFilter || systems[0]?.id || 'sys-payments',
+                              slug: '',
+                              name: '',
+                              repoProvider: 'github',
+                              repoRef: '',
+                            });
                             setShowAddServiceModal(true);
                           }}
                         >
@@ -1197,7 +1311,7 @@ export function App() {
                             <th>System</th>
                             <th>Git Repository</th>
                             <th>Active Versions</th>
-                            <th style={{ width: 120 }}>Actions</th>
+                            <th style={{ width: 230 }}>Actions</th>
                           </tr>
                         </thead>
                         <tbody>
@@ -1230,9 +1344,17 @@ export function App() {
                                   </div>
                                 </td>
                                 <td>
-                                  <button type="button" className="btn btn-sm" onClick={() => handleLoadTags(svc.slug)}>
-                                    List Tags
-                                  </button>
+                                  <div className="row" style={{ gap: 6 }}>
+                                    <button type="button" className="btn btn-sm" onClick={() => handleLoadTags(svc.slug)}>
+                                      Tags
+                                    </button>
+                                    <button type="button" className="btn btn-sm" onClick={() => handleEditService(svc)}>
+                                      Edit
+                                    </button>
+                                    <button type="button" className="btn btn-sm btn-danger" onClick={() => handleDeleteService(svc)}>
+                                      Delete
+                                    </button>
+                                  </div>
                                 </td>
                               </tr>
                             ))
@@ -1250,7 +1372,11 @@ export function App() {
                       <button
                         type="button"
                         className="btn btn-primary"
-                        onClick={() => setShowAddEnvModal(true)}
+                        onClick={() => {
+                          setEditingEnvId(null);
+                          setNewEnv({ key: '', name: '', runtimeType: 'k8s', requiresApproval: false, runtimeConfigJson: '{}' });
+                          setShowAddEnvModal(true);
+                        }}
                       >
                         + Add Environment
                       </button>
@@ -1264,6 +1390,7 @@ export function App() {
                             <th>Runtime</th>
                             <th>Approval</th>
                             <th>Target Config</th>
+                            <th style={{ width: 150 }}>Actions</th>
                           </tr>
                         </thead>
                         <tbody>
@@ -1278,6 +1405,16 @@ export function App() {
                               </td>
                               <td>{env.requiresApproval ? 'Required' : 'No'}</td>
                               <td className="mono muted">{env.runtimeConfigJson ?? '{}'}</td>
+                              <td>
+                                <div className="row" style={{ gap: 6 }}>
+                                  <button type="button" className="btn btn-sm" onClick={() => handleEditEnvironment(env)}>
+                                    Edit
+                                  </button>
+                                  <button type="button" className="btn btn-sm btn-danger" onClick={() => handleDeleteEnvironment(env)}>
+                                    Delete
+                                  </button>
+                                </div>
+                              </td>
                             </tr>
                           ))}
                         </tbody>
@@ -1287,11 +1424,11 @@ export function App() {
                 )}
 
                 {showAddSystemModal && (
-                  <div className="modal-backdrop" onClick={() => setShowAddSystemModal(false)}>
+                  <div className="modal-backdrop" onClick={() => { setShowAddSystemModal(false); setEditingSystemId(null); }}>
                     <form className="modal" onClick={(e) => e.stopPropagation()} onSubmit={handleCreateSystem}>
                       <div className="modal-header">
-                        <h3 className="modal-title">Add System</h3>
-                        <button type="button" className="btn btn-sm" onClick={() => setShowAddSystemModal(false)}>Close</button>
+                        <h3 className="modal-title">{editingSystemId ? 'Edit System' : 'Add System'}</h3>
+                        <button type="button" className="btn btn-sm" onClick={() => { setShowAddSystemModal(false); setEditingSystemId(null); }}>Close</button>
                       </div>
                       <div className="form-grid" style={{ display: 'grid', gridTemplateColumns: 'repeat(2, minmax(0, 1fr))', gap: 12 }}>
                         <div className="field">
@@ -1339,24 +1476,30 @@ export function App() {
                         </div>
                       </div>
                       <div className="modal-footer" style={{ display: 'flex', justifyContent: 'flex-end', gap: 8, marginTop: 16 }}>
-                        <button type="button" className="btn" onClick={() => setShowAddSystemModal(false)}>Cancel</button>
-                        <button type="submit" className="btn btn-primary">Add System</button>
+                        <button type="button" className="btn" onClick={() => { setShowAddSystemModal(false); setEditingSystemId(null); }}>Cancel</button>
+                        <button type="submit" className="btn btn-primary">{editingSystemId ? 'Save Changes' : 'Add System'}</button>
                       </div>
                     </form>
                   </div>
                 )}
 
                 {showAddServiceModal && (
-                  <div className="modal-backdrop" onClick={() => setShowAddServiceModal(false)}>
+                  <div className="modal-backdrop" onClick={() => { setShowAddServiceModal(false); setEditingServiceId(null); }}>
                     <form className="modal" onClick={(e) => e.stopPropagation()} onSubmit={handleCreateService}>
                       <div className="modal-header">
-                        <h3 className="modal-title">Add Service</h3>
-                        <button type="button" className="btn btn-sm" onClick={() => setShowAddServiceModal(false)}>Close</button>
+                        <h3 className="modal-title">{editingServiceId ? 'Edit Service' : 'Add Service'}</h3>
+                        <button type="button" className="btn btn-sm" onClick={() => { setShowAddServiceModal(false); setEditingServiceId(null); }}>Close</button>
                       </div>
                       <div className="form-grid" style={{ display: 'grid', gridTemplateColumns: 'repeat(2, minmax(0, 1fr))', gap: 12 }}>
                         <div className="field">
                           <label>System</label>
-                          <select className="select" style={{ width: '100%' }} value={newSvc.systemId} onChange={(e) => setNewSvc({ ...newSvc, systemId: e.target.value })}>
+                          <select
+                            className="select"
+                            style={{ width: '100%' }}
+                            disabled={Boolean(editingServiceId)}
+                            value={newSvc.systemId}
+                            onChange={(e) => setNewSvc({ ...newSvc, systemId: e.target.value })}
+                          >
                             {systems.map((s) => (
                               <option key={s.id} value={s.id}>{s.name}</option>
                             ))}
@@ -1384,24 +1527,31 @@ export function App() {
                         </div>
                       </div>
                       <div className="modal-footer" style={{ display: 'flex', justifyContent: 'flex-end', gap: 8, marginTop: 16 }}>
-                        <button type="button" className="btn" onClick={() => setShowAddServiceModal(false)}>Cancel</button>
-                        <button type="submit" className="btn btn-primary">Add Service</button>
+                        <button type="button" className="btn" onClick={() => { setShowAddServiceModal(false); setEditingServiceId(null); }}>Cancel</button>
+                        <button type="submit" className="btn btn-primary">{editingServiceId ? 'Save Changes' : 'Add Service'}</button>
                       </div>
                     </form>
                   </div>
                 )}
 
                 {showAddEnvModal && (
-                  <div className="modal-backdrop" onClick={() => setShowAddEnvModal(false)}>
+                  <div className="modal-backdrop" onClick={() => { setShowAddEnvModal(false); setEditingEnvId(null); }}>
                     <form className="modal" onClick={(e) => e.stopPropagation()} onSubmit={handleCreateEnvironment}>
                       <div className="modal-header">
-                        <h3 className="modal-title">Add Environment</h3>
-                        <button type="button" className="btn btn-sm" onClick={() => setShowAddEnvModal(false)}>Close</button>
+                        <h3 className="modal-title">{editingEnvId ? 'Edit Environment' : 'Add Environment'}</h3>
+                        <button type="button" className="btn btn-sm" onClick={() => { setShowAddEnvModal(false); setEditingEnvId(null); }}>Close</button>
                       </div>
                       <div className="form-grid" style={{ display: 'grid', gridTemplateColumns: 'repeat(2, minmax(0, 1fr))', gap: 12 }}>
                         <div className="field">
                           <label>Key</label>
-                          <input className="input mono" placeholder="prod-vm" value={newEnv.key} onChange={(e) => setNewEnv({ ...newEnv, key: e.target.value })} required />
+                          <input
+                            className="input mono"
+                            placeholder="prod-vm"
+                            disabled={Boolean(editingEnvId)}
+                            value={newEnv.key}
+                            onChange={(e) => setNewEnv({ ...newEnv, key: e.target.value })}
+                            required
+                          />
                         </div>
                         <div className="field">
                           <label>Name</label>
@@ -1426,8 +1576,8 @@ export function App() {
                         </div>
                       </div>
                       <div className="modal-footer" style={{ display: 'flex', justifyContent: 'flex-end', gap: 8, marginTop: 16 }}>
-                        <button type="button" className="btn" onClick={() => setShowAddEnvModal(false)}>Cancel</button>
-                        <button type="submit" className="btn btn-primary">Add Environment</button>
+                        <button type="button" className="btn" onClick={() => { setShowAddEnvModal(false); setEditingEnvId(null); }}>Cancel</button>
+                        <button type="submit" className="btn btn-primary">{editingEnvId ? 'Save Changes' : 'Add Environment'}</button>
                       </div>
                     </form>
                   </div>

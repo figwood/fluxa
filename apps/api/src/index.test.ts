@@ -530,4 +530,87 @@ describe('fluxa-api end-to-end IDP flows', () => {
     };
     expect(prodSnap.snapshot.envVars.find((v) => v.key === 'LOG_LEVEL')?.value).toBe('error');
   });
+
+  it('allows only reporter to manually terminate a release from any status across all workflows', async () => {
+    const app = createApp();
+    const devToken = await demoLogin(app, 'dev@fluxa.dev');
+    const leadToken = await demoLogin(app, 'lead@fluxa.dev');
+
+    // Every workflow includes terminated status and wildcard terminate transition
+    const wfsRes = (await (await app.request('/api/workflows')).json()) as {
+      workflows: Array<{
+        id: string;
+        statuses: Array<{ statusKey: string }>;
+        transitions: Array<{ transitionKey: string; fromStatusKey: string; toStatusKey: string }>;
+      }>;
+    };
+    for (const wf of wfsRes.workflows) {
+      expect(wf.statuses.some((s) => s.statusKey === 'terminated')).toBe(true);
+      expect(wf.transitions.some((t) => t.transitionKey === 'terminate' && t.fromStatusKey === '*' && t.toStatusKey === 'terminated')).toBe(true);
+    }
+
+    // Create a release as dev (reporter)
+    const created = (await (await app.request('/api/releases', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${devToken}` },
+      body: JSON.stringify({
+        systemId: 'sys-payments',
+        workflowId: 'wf-golden-path',
+        envKey: 'prod',
+        title: 'Release to terminate',
+        description: '',
+        services: [{ serviceId: 'svc-ledger-worker', targetVersion: 'v2.5.0' }],
+      }),
+    })).json()) as { id: string };
+
+    // Move to conflict_check first
+    expect((await app.request(`/api/releases/${created.id}/transition`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${devToken}` },
+      body: JSON.stringify({ transitionKey: 'start' }),
+    })).status).toBe(200);
+
+    // Non-reporter (lead) cannot terminate
+    const leadTerminate = await app.request(`/api/releases/${created.id}/transition`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${leadToken}` },
+      body: JSON.stringify({ transitionKey: 'terminate' }),
+    });
+    expect(leadTerminate.status).toBe(403);
+
+    // Reporter (dev) can terminate from conflict_check
+    const termRes = await app.request(`/api/releases/${created.id}/transition`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${devToken}` },
+      body: JSON.stringify({ transitionKey: 'terminate' }),
+    });
+    expect(termRes.status).toBe(200);
+    const termData = (await termRes.json()) as {
+      release: { statusKey: string; availableTransitions: Array<{ transitionKey: string }> };
+    };
+    expect(termData.release.statusKey).toBe('terminated');
+    expect(termData.release.availableTransitions.some((t) => t.transitionKey === 'terminate')).toBe(false);
+
+    // Terminated release must NOT block a later release on the same service
+    const later = (await (await app.request('/api/releases', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${devToken}` },
+      body: JSON.stringify({
+        systemId: 'sys-payments',
+        workflowId: 'wf-golden-path',
+        envKey: 'prod',
+        title: 'Release after termination',
+        description: '',
+        services: [{ serviceId: 'svc-ledger-worker', targetVersion: 'v2.6.0' }],
+      }),
+    })).json()) as { id: string };
+    const laterStart = await app.request(`/api/releases/${later.id}/transition`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${devToken}` },
+      body: JSON.stringify({ transitionKey: 'start' }),
+    });
+    expect(laterStart.status).toBe(200);
+    const laterData = (await laterStart.json()) as { release: { statusKey: string } };
+    expect(laterData.release.statusKey).toBe('conflict_check');
+  });
 });

@@ -157,6 +157,48 @@ export function createApp(options?: CreateAppOptions) {
       }
     }
 
+    // Ensure every workflow has the 'terminated' status, wildcard 'terminate' transition for reporter, and 'terminated' in terminalStatuses
+    let workflowUpdated = false;
+    for (const wf of store.state.workflows) {
+      if (!store.state.workflowStatuses.some((s) => s.workflowId === wf.id && s.statusKey === 'terminated')) {
+        store.state.workflowStatuses.push({
+          id: `ws-${wf.id}-terminated`,
+          workflowId: wf.id,
+          statusKey: 'terminated',
+          name: 'Terminated',
+          category: 'failed',
+          onEnterActionsJson: '[]',
+          posX: 330,
+          posY: 0,
+        });
+        workflowUpdated = true;
+      }
+      if (!store.state.workflowTransitions.some((t) => t.workflowId === wf.id && t.transitionKey === 'terminate')) {
+        store.state.workflowTransitions.push({
+          id: `wt-${wf.id}-terminate`,
+          workflowId: wf.id,
+          transitionKey: 'terminate',
+          name: 'Terminate',
+          fromStatusKey: '*',
+          toStatusKey: 'terminated',
+          requiredPermission: 'release:create',
+          guardRuleJson: JSON.stringify({ isReporter: true }),
+          actionsJson: '[]',
+          displayOrder: 99,
+        });
+        workflowUpdated = true;
+      }
+      const cfg = normalizeConflictConfig(safeJsonParse<Partial<ConflictCheckConfig>>(wf.conflictRulesJson, {}));
+      if (!cfg.terminalStatuses.includes('terminated')) {
+        cfg.terminalStatuses = [...cfg.terminalStatuses, 'terminated'];
+        wf.conflictRulesJson = JSON.stringify(cfg);
+        workflowUpdated = true;
+      }
+    }
+    if (workflowUpdated) {
+      await store.persist();
+    }
+
     return store;
   };
 
@@ -1137,15 +1179,39 @@ export function createApp(options?: CreateAppOptions) {
       createdAt: Date.now(),
     };
     store.state.workflows.push(wf);
-    store.state.workflowStatuses.push({
+    store.state.workflowStatuses.push(
+      {
+        id: crypto.randomUUID(),
+        workflowId: wf.id,
+        statusKey: wf.startStatusKey,
+        name: wf.startStatusKey,
+        category: 'draft',
+        onEnterActionsJson: '[]',
+        posX: 60,
+        posY: 0,
+      },
+      {
+        id: crypto.randomUUID(),
+        workflowId: wf.id,
+        statusKey: 'terminated',
+        name: 'Terminated',
+        category: 'failed',
+        onEnterActionsJson: '[]',
+        posX: 330,
+        posY: 0,
+      },
+    );
+    store.state.workflowTransitions.push({
       id: crypto.randomUUID(),
       workflowId: wf.id,
-      statusKey: wf.startStatusKey,
-      name: wf.startStatusKey,
-      category: 'draft',
-      onEnterActionsJson: '[]',
-      posX: 0,
-      posY: 0,
+      transitionKey: 'terminate',
+      name: 'Terminate',
+      fromStatusKey: '*',
+      toStatusKey: 'terminated',
+      requiredPermission: 'release:create',
+      guardRuleJson: JSON.stringify({ isReporter: true }),
+      actionsJson: '[]',
+      displayOrder: 99,
     });
     store.recordAudit({
       entityType: 'workflow',
@@ -1465,7 +1531,7 @@ export function createApp(options?: CreateAppOptions) {
     const transitions = state.workflowTransitions
       .filter((t) => t.workflowId === release.workflowId)
       .filter((t) => {
-        if (t.fromStatusKey === '*') return true;
+        if (t.fromStatusKey === '*') return t.toStatusKey !== release.statusKey;
         return t.fromStatusKey
           .split(',')
           .map((s) => s.trim())

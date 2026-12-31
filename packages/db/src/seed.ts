@@ -347,7 +347,7 @@ export function createSeedData(now = Date.now()) {
         noDuplicateServices: true,
         noVersionDowngrade: true,
         blockOnEarlierPendingRelease: true,
-        terminalStatuses: ['released', 'rolled_back', 'rejected'],
+        terminalStatuses: ['released', 'rolled_back', 'rejected', 'terminated'],
       }),
       createdAt: now - 30 * day,
     },
@@ -360,7 +360,7 @@ export function createSeedData(now = Date.now()) {
         noDuplicateServices: true,
         noVersionDowngrade: true,
         blockOnEarlierPendingRelease: true,
-        terminalStatuses: ['released', 'rolled_back', 'rejected'],
+        terminalStatuses: ['released', 'rolled_back', 'rejected', 'terminated'],
       }),
       createdAt: now - 30 * day,
     },
@@ -453,6 +453,8 @@ export function createSeedData(now = Date.now()) {
     { id: 'ws-ev-released', workflowId: 'wf-env-vars', statusKey: 'released', name: 'Released', category: 'done', onEnterActionsJson: '[]', posX: 60, posY: 896 },
     { id: 'ws-ev-rejected', workflowId: 'wf-env-vars', statusKey: 'rejected', name: 'Rejected', category: 'failed', onEnterActionsJson: '[]', posX: 330, posY: 448 },
     { id: 'ws-ev-rolled-back', workflowId: 'wf-env-vars', statusKey: 'rolled_back', name: 'Rolled Back', category: 'failed', onEnterActionsJson: JSON.stringify([{ type: 'rollback', env: 'prod' }]), posX: 330, posY: 832 },
+    { id: 'ws-terminated', workflowId: 'wf-golden-path', statusKey: 'terminated', name: 'Terminated', category: 'failed', onEnterActionsJson: '[]', posX: 330, posY: 0 },
+    { id: 'ws-ev-terminated', workflowId: 'wf-env-vars', statusKey: 'terminated', name: 'Terminated', category: 'failed', onEnterActionsJson: '[]', posX: 330, posY: 0 },
   ];
 
   const workflowTransitions: SeedWorkflowTransition[] = [
@@ -744,6 +746,30 @@ export function createSeedData(now = Date.now()) {
       guardRuleJson: null,
       actionsJson: JSON.stringify([{ type: 'rollback', env: 'prod' }]),
       displayOrder: 9,
+    },
+    {
+      id: 'wt-terminate',
+      workflowId: 'wf-golden-path',
+      transitionKey: 'terminate',
+      name: 'Terminate',
+      fromStatusKey: '*',
+      toStatusKey: 'terminated',
+      requiredPermission: 'release:create',
+      guardRuleJson: JSON.stringify({ isReporter: true }),
+      actionsJson: '[]',
+      displayOrder: 99,
+    },
+    {
+      id: 'wt-ev-terminate',
+      workflowId: 'wf-env-vars',
+      transitionKey: 'terminate',
+      name: 'Terminate',
+      fromStatusKey: '*',
+      toStatusKey: 'terminated',
+      requiredPermission: 'release:create',
+      guardRuleJson: JSON.stringify({ isReporter: true }),
+      actionsJson: '[]',
+      displayOrder: 99,
     },
   ];
 

@@ -15,7 +15,7 @@ export const DEFAULT_CONFLICT_CHECK_CONFIG: ConflictCheckConfig = {
   noDuplicateServices: true,
   noVersionDowngrade: true,
   blockOnEarlierPendingRelease: true,
-  terminalStatuses: ['released', 'rolled_back', 'rejected'],
+  terminalStatuses: ['released', 'rolled_back', 'rejected', 'terminated'],
 };
 
 export interface ConflictIssue {

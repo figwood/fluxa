@@ -1556,7 +1556,7 @@ export function App() {
               const statusCategory = currentStatusMeta?.category ?? (
                 selectedRelease.statusKey === 'draft' ? 'draft' :
                 selectedRelease.statusKey === 'released' ? 'done' :
-                selectedRelease.statusKey === 'rejected' || selectedRelease.statusKey === 'rolled_back' || selectedRelease.statusKey === 'conflict' ? 'failed' :
+                selectedRelease.statusKey === 'rejected' || selectedRelease.statusKey === 'rolled_back' || selectedRelease.statusKey === 'conflict' || selectedRelease.statusKey === 'terminated' ? 'failed' :
                 selectedRelease.statusKey === 'qa_review' || selectedRelease.statusKey === 'pending_approval' ? 'approval' :
                 'in_progress'
               );
@@ -1797,7 +1797,7 @@ export function App() {
                                   </div>
                                 ) : (
                                   permittedTransitions.map((tr) => {
-                                    const isDanger = tr.transitionKey === 'rollback' || tr.transitionKey.includes('reject') || tr.toStatusKey === 'conflict';
+                                    const isDanger = tr.transitionKey === 'rollback' || tr.transitionKey === 'terminate' || tr.transitionKey.includes('reject') || tr.toStatusKey === 'conflict' || tr.toStatusKey === 'terminated';
                                     return (
                                       <button
                                         key={tr.transitionKey}
@@ -1944,6 +1944,7 @@ export function App() {
                       <option value="released">released</option>
                       <option value="rolled_back">rolled_back</option>
                       <option value="rejected">rejected</option>
+                      <option value="terminated">terminated</option>
                     </select>
                   </div>
                   <button

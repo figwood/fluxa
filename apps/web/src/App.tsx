@@ -334,7 +334,32 @@ export function App() {
     description: string;
     enabled: boolean;
   }>({ name: '', type: 'slack', target: '', description: '', enabled: true });
-  const [tagsView, setTagsView] = useState<{ slug: string; tags: Array<{ name: string; commitSha: string }> } | null>(null);
+  const [tagsView, setTagsView] = useState<{
+    slug: string;
+    provider?: string;
+    tags: Array<{
+      id?: string;
+      name: string;
+      commitSha: string;
+      url?: string;
+      source?: 'ci' | 'manual' | 'github';
+      createdAt?: string;
+      createdBy?: string;
+    }>;
+  } | null>(null);
+  const [newTagForm, setNewTagForm] = useState({ name: '', commitSha: '', url: '' });
+  const [tagSaving, setTagSaving] = useState(false);
+  const [ciTokens, setCiTokens] = useState<Array<{
+    id: string;
+    name: string;
+    tokenPrefix: string;
+    createdAt: number;
+    createdBy: string;
+    lastUsedAt: number | null;
+  }>>([]);
+  const [ciTokenName, setCiTokenName] = useState('');
+  const [newlyCreatedCiToken, setNewlyCreatedCiToken] = useState<{ name: string; token: string } | null>(null);
+  const [ciTokenBusy, setCiTokenBusy] = useState(false);
 
   const [newRel, setNewRel] = useState({ systemId: 'sys-payments', workflowId: 'wf-golden-path', title: '', description: '', ccTo: '' });
   const [stagedEnvChanges, setStagedEnvChanges] = useState<EnvChangeItem[]>([]);
@@ -740,12 +765,122 @@ export function App() {
     }
   }
 
+  const loadCiTokens = useCallback(async () => {
+    try {
+      const data = await apiRequest<{
+        tokens: Array<{
+          id: string;
+          name: string;
+          tokenPrefix: string;
+          createdAt: number;
+          createdBy: string;
+          lastUsedAt: number | null;
+        }>;
+      }>('/api/ci-tokens');
+      setCiTokens(data.tokens ?? []);
+    } catch {
+      setCiTokens([]);
+    }
+  }, []);
+
+  useEffect(() => {
+    if (tab === 'governance') {
+      void loadCiTokens();
+    }
+  }, [tab, loadCiTokens]);
+
+  async function handleCreateCiToken(e: React.FormEvent) {
+    e.preventDefault();
+    const name = ciTokenName.trim();
+    if (!name) return;
+    setCiTokenBusy(true);
+    try {
+      const res = await apiRequest<{ name: string; token: string }>('/api/ci-tokens', {
+        method: 'POST',
+        body: JSON.stringify({ name }),
+      });
+      setNewlyCreatedCiToken({ name: res.name, token: res.token });
+      setCiTokenName('');
+      await loadCiTokens();
+      notify(`CI token "${res.name}" created. Copy it now — it will not be shown again.`);
+    } catch (err) {
+      notify(err instanceof Error ? err.message : 'Failed to create CI token', true);
+    } finally {
+      setCiTokenBusy(false);
+    }
+  }
+
+  async function handleRevokeCiToken(id: string, name: string) {
+    if (!window.confirm(`Revoke CI token "${name}"? Pipelines using this token will stop working.`)) return;
+    try {
+      await apiRequest(`/api/ci-tokens/${id}`, { method: 'DELETE' });
+      await loadCiTokens();
+      notify(`CI token "${name}" revoked`);
+    } catch (err) {
+      notify(err instanceof Error ? err.message : 'Failed to revoke CI token', true);
+    }
+  }
+
   async function handleLoadTags(slug: string) {
     try {
-      const data = await apiRequest<{ slug: string; tags: Array<{ name: string; commitSha: string }> }>(`/api/services/${slug}/tags`);
-      setTagsView({ slug: data.slug, tags: data.tags });
+      const data = await apiRequest<{
+        slug: string;
+        provider?: string;
+        tags: Array<{
+          id?: string;
+          name: string;
+          commitSha: string;
+          url?: string;
+          source?: 'ci' | 'manual' | 'github';
+          createdAt?: string;
+          createdBy?: string;
+        }>;
+      }>(`/api/services/${slug}/tags`);
+      setTagsView({ slug: data.slug, provider: data.provider, tags: data.tags });
+      const svc = services.find((s) => s.slug === data.slug || s.id === slug);
+      if (svc) {
+        setTagsByService((prev) => ({ ...prev, [svc.id]: data.tags }));
+      }
     } catch (err) {
       notify(err instanceof Error ? err.message : 'Failed to load tags', true);
+    }
+  }
+
+  async function handleAddServiceTag(e: React.FormEvent) {
+    e.preventDefault();
+    if (!tagsView) return;
+    const name = newTagForm.name.trim();
+    if (!name) return;
+    setTagSaving(true);
+    try {
+      await apiRequest(`/api/services/${tagsView.slug}/tags`, {
+        method: 'POST',
+        body: JSON.stringify({
+          name,
+          commitSha: newTagForm.commitSha.trim(),
+          url: newTagForm.url.trim() || undefined,
+          source: 'manual',
+        }),
+      });
+      setNewTagForm({ name: '', commitSha: '', url: '' });
+      await handleLoadTags(tagsView.slug);
+      notify(`Tag "${name}" added to ${tagsView.slug}`);
+    } catch (err) {
+      notify(err instanceof Error ? err.message : 'Failed to add tag', true);
+    } finally {
+      setTagSaving(false);
+    }
+  }
+
+  async function handleDeleteServiceTag(tagId: string, tagName: string) {
+    if (!tagsView) return;
+    if (!window.confirm(`Delete tag "${tagName}" from ${tagsView.slug}?`)) return;
+    try {
+      await apiRequest(`/api/services/${tagsView.slug}/tags/${tagId}`, { method: 'DELETE' });
+      await handleLoadTags(tagsView.slug);
+      notify(`Tag "${tagName}" deleted`);
+    } catch (err) {
+      notify(err instanceof Error ? err.message : 'Failed to delete tag', true);
     }
   }
 
@@ -2103,25 +2238,119 @@ export function App() {
                   );
                 })()}
 
-                {tagsView && (
-                  <div className="modal-backdrop" onClick={() => setTagsView(null)}>
-                    <div className="modal" onClick={(e) => e.stopPropagation()}>
-                      <div className="modal-header">
-                        <h3 className="modal-title">Tags for <span className="mono">{tagsView.slug}</span></h3>
-                        <button type="button" className="btn btn-sm" onClick={() => setTagsView(null)}>Close</button>
-                      </div>
-                      <div className="row" style={{ flexWrap: 'wrap', gap: 8 }}>
-                        {tagsView.tags.length === 0 ? (
-                          <span className="muted">No tags found.</span>
-                        ) : (
-                          tagsView.tags.map((t) => (
-                            <span key={t.name} className="badge badge-primary mono">{t.name} ({t.commitSha})</span>
-                          ))
-                        )}
+                {tagsView && (() => {
+                  const ciOrigin = typeof window !== 'undefined' ? window.location.origin : 'https://fluxa.example.com';
+                  const curlSnippet = `curl -X POST "${ciOrigin}/api/services/${tagsView.slug}/tags" \\
+  -H "Content-Type: application/json" \\
+  -H "X-Fluxa-CI-Token: <YOUR_CI_TOKEN>" \\
+  -d '{"name":"$CI_COMMIT_TAG","commitSha":"$CI_COMMIT_SHORT_SHA"}'`;
+                  return (
+                    <div className="modal-backdrop" onClick={() => setTagsView(null)}>
+                      <div className="modal" style={{ maxWidth: 680, width: '92vw' }} onClick={(e) => e.stopPropagation()}>
+                        <div className="modal-header">
+                          <h3 className="modal-title">Tags for <span className="mono">{tagsView.slug}</span></h3>
+                          <button type="button" className="btn btn-sm" onClick={() => setTagsView(null)}>Close</button>
+                        </div>
+
+                        <form onSubmit={handleAddServiceTag} style={{ marginBottom: 16 }}>
+                          <div style={{ display: 'grid', gridTemplateColumns: 'minmax(0, 1.2fr) minmax(0, 1fr) auto', gap: 8, alignItems: 'end' }}>
+                            <div className="field">
+                              <label>Tag / Version</label>
+                              <input
+                                className="input mono"
+                                placeholder="v1.0.0"
+                                value={newTagForm.name}
+                                onChange={(e) => setNewTagForm({ ...newTagForm, name: e.target.value })}
+                                required
+                              />
+                            </div>
+                            <div className="field">
+                              <label>Commit SHA (optional)</label>
+                              <input
+                                className="input mono"
+                                placeholder="abc1234"
+                                value={newTagForm.commitSha}
+                                onChange={(e) => setNewTagForm({ ...newTagForm, commitSha: e.target.value })}
+                              />
+                            </div>
+                            <button type="submit" className="btn btn-primary" style={{ height: 36 }} disabled={tagSaving}>
+                              {tagSaving ? 'Adding...' : '+ Add Tag'}
+                            </button>
+                          </div>
+                        </form>
+
+                        <div className="table-wrap" style={{ maxHeight: 240, overflowY: 'auto', marginBottom: 16 }}>
+                          <table>
+                            <thead>
+                              <tr>
+                                <th>Tag</th>
+                                <th>Commit</th>
+                                <th>Source</th>
+                                <th style={{ width: 84 }}>Action</th>
+                              </tr>
+                            </thead>
+                            <tbody>
+                              {tagsView.tags.length === 0 ? (
+                                <tr>
+                                  <td colSpan={4} className="muted" style={{ textAlign: 'center', padding: 14 }}>
+                                    No tags yet. Add one manually above or push from CI below.
+                                  </td>
+                                </tr>
+                              ) : (
+                                tagsView.tags.map((t) => (
+                                  <tr key={t.id ?? t.name}>
+                                    <td className="mono"><strong>{t.name}</strong></td>
+                                    <td className="mono muted">{t.commitSha || '—'}</td>
+                                    <td>
+                                      <span className={`badge ${t.source === 'ci' ? 'badge-success' : t.source === 'manual' ? 'badge-primary' : ''}`}>
+                                        {t.source ?? tagsView.provider ?? 'git'}
+                                      </span>
+                                    </td>
+                                    <td>
+                                      {t.id ? (
+                                        <button
+                                          type="button"
+                                          className="btn btn-sm btn-danger"
+                                          onClick={() => handleDeleteServiceTag(t.id!, t.name)}
+                                        >
+                                          Delete
+                                        </button>
+                                      ) : (
+                                        <span className="muted" style={{ fontSize: 12 }}>remote</span>
+                                      )}
+                                    </td>
+                                  </tr>
+                                ))
+                              )}
+                            </tbody>
+                          </table>
+                        </div>
+
+                        <div style={{ background: 'var(--bg)', border: '1px solid var(--border)', borderRadius: 8, padding: 12 }}>
+                          <div className="row" style={{ justifyContent: 'space-between', marginBottom: 6 }}>
+                            <strong style={{ fontSize: 12 }}>Push Tags from CI (GitLab CI / GitHub Actions / Jenkins)</strong>
+                            <button
+                              type="button"
+                              className="btn btn-sm"
+                              onClick={() => {
+                                void navigator.clipboard?.writeText(curlSnippet);
+                                notify('CI curl snippet copied');
+                              }}
+                            >
+                              Copy
+                            </button>
+                          </div>
+                          <pre className="mono" style={{ margin: 0, fontSize: 11, whiteSpace: 'pre-wrap', wordBreak: 'break-all' }}>
+                            {curlSnippet}
+                          </pre>
+                          <div className="muted" style={{ fontSize: 11, marginTop: 6 }}>
+                            Manage CI tokens in <strong>Audit &amp; RBAC → CI API Tokens</strong>.
+                          </div>
+                        </div>
                       </div>
                     </div>
-                  </div>
-                )}
+                  );
+                })()}
               </>
             );
           })()}
@@ -3731,6 +3960,112 @@ export function App() {
                   </form>
                 </div>
               )}
+
+              <div className="card" style={{ marginTop: 16 }}>
+                <div className="card-header">
+                  <div>
+                    <h2 className="card-title">CI API Tokens</h2>
+                    <div className="muted" style={{ fontSize: 12, marginTop: 2 }}>
+                      Dedicated tokens for GitLab CI, GitHub Actions, or Jenkins to push new service tags via <span className="mono">POST /api/services/:slug/tags</span>.
+                    </div>
+                  </div>
+                </div>
+
+                <form onSubmit={handleCreateCiToken} style={{ marginBottom: 14 }}>
+                  <div style={{ display: 'grid', gridTemplateColumns: 'minmax(0, 1fr) auto', gap: 10, alignItems: 'end' }}>
+                    <div className="field">
+                      <label>Token Name</label>
+                      <input
+                        className="input"
+                        placeholder="e.g. gitlab-ci-prod-runner"
+                        value={ciTokenName}
+                        onChange={(e) => setCiTokenName(e.target.value)}
+                        required
+                      />
+                    </div>
+                    <button type="submit" className="btn btn-primary" style={{ height: 36 }} disabled={ciTokenBusy}>
+                      {ciTokenBusy ? 'Creating...' : '+ Generate Token'}
+                    </button>
+                  </div>
+                </form>
+
+                {newlyCreatedCiToken && (
+                  <div
+                    style={{
+                      marginBottom: 14,
+                      padding: 12,
+                      borderRadius: 8,
+                      background: 'rgba(16, 185, 129, 0.12)',
+                      border: '1px solid rgba(16, 185, 129, 0.3)',
+                    }}
+                  >
+                    <div className="row" style={{ justifyContent: 'space-between', marginBottom: 6 }}>
+                      <strong style={{ fontSize: 13, color: '#065f46' }}>
+                        Token &quot;{newlyCreatedCiToken.name}&quot; created — copy it now (shown only once):
+                      </strong>
+                      <div className="row" style={{ gap: 6 }}>
+                        <button
+                          type="button"
+                          className="btn btn-sm"
+                          onClick={() => {
+                            void navigator.clipboard?.writeText(newlyCreatedCiToken.token);
+                            notify('CI token copied to clipboard');
+                          }}
+                        >
+                          Copy Token
+                        </button>
+                        <button type="button" className="btn btn-sm" onClick={() => setNewlyCreatedCiToken(null)}>
+                          Dismiss
+                        </button>
+                      </div>
+                    </div>
+                    <div className="mono" style={{ fontSize: 12, wordBreak: 'break-all', color: '#064e3b' }}>
+                      {newlyCreatedCiToken.token}
+                    </div>
+                  </div>
+                )}
+
+                <div className="table-wrap">
+                  <table>
+                    <thead>
+                      <tr>
+                        <th>Name</th>
+                        <th>Prefix</th>
+                        <th>Created By</th>
+                        <th>Last Used</th>
+                        <th style={{ width: 100 }}>Action</th>
+                      </tr>
+                    </thead>
+                    <tbody>
+                      {ciTokens.length === 0 ? (
+                        <tr>
+                          <td colSpan={5} className="muted" style={{ textAlign: 'center', padding: 14 }}>
+                            No CI tokens created yet.
+                          </td>
+                        </tr>
+                      ) : (
+                        ciTokens.map((t) => (
+                          <tr key={t.id}>
+                            <td><strong>{t.name}</strong></td>
+                            <td className="mono muted">{t.tokenPrefix}…</td>
+                            <td className="muted">{t.createdBy}</td>
+                            <td className="muted">{t.lastUsedAt ? new Date(t.lastUsedAt).toLocaleString() : 'Never'}</td>
+                            <td>
+                              <button
+                                type="button"
+                                className="btn btn-sm btn-danger"
+                                onClick={() => handleRevokeCiToken(t.id, t.name)}
+                              >
+                                Revoke
+                              </button>
+                            </td>
+                          </tr>
+                        ))
+                      )}
+                    </tbody>
+                  </table>
+                </div>
+              </div>
             </>
           )}
         </main>

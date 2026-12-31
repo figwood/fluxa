@@ -204,6 +204,27 @@ export interface StoredNotification {
   createdAt: number;
 }
 
+export interface StoredServiceTag {
+  id: string;
+  serviceId: string;
+  name: string;
+  commitSha: string;
+  url?: string;
+  source: 'ci' | 'manual' | 'github';
+  createdAt: number;
+  createdBy?: string;
+}
+
+export interface StoredCiToken {
+  id: string;
+  name: string;
+  tokenHash: string;
+  tokenPrefix: string;
+  createdAt: number;
+  createdBy: string;
+  lastUsedAt?: number;
+}
+
 export interface FluxaDatabaseState {
   users: StoredUser[];
   permissions: StoredPermission[];
@@ -212,6 +233,8 @@ export interface FluxaDatabaseState {
   systems: StoredSystem[];
   systemMembers: StoredSystemMember[];
   services: StoredService[];
+  serviceTags: StoredServiceTag[];
+  ciTokens: StoredCiToken[];
   serviceEnvStates: StoredServiceEnvState[];
   envVars: StoredEnvVar[];
   workflows: StoredWorkflow[];
@@ -243,6 +266,8 @@ export function createEmptyState(): FluxaDatabaseState {
     systems: [],
     systemMembers: [],
     services: [],
+    serviceTags: [],
+    ciTokens: [],
     serviceEnvStates: [],
     envVars: [],
     workflows: [],

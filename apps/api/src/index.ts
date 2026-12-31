@@ -1637,14 +1637,285 @@ export function createApp(options?: CreateAppOptions) {
     return c.json({ ok: true, id: service.id });
   });
 
+  async function hashCiToken(rawToken: string): Promise<string> {
+    const bytes = new TextEncoder().encode(rawToken);
+    const digest = await crypto.subtle.digest('SHA-256', bytes);
+    return Array.from(new Uint8Array(digest))
+      .map((b) => b.toString(16).padStart(2, '0'))
+      .join('');
+  }
+
+  function generateCiToken(): { raw: string; prefix: string } {
+    const bytes = new Uint8Array(24);
+    crypto.getRandomValues(bytes);
+    const hex = Array.from(bytes)
+      .map((b) => b.toString(16).padStart(2, '0'))
+      .join('');
+    const raw = `flx_ci_${hex}`;
+    return { raw, prefix: raw.slice(0, 15) };
+  }
+
+  async function authenticateCiToken(req: Request, store: FluxaStore) {
+    const headerToken = req.headers.get('x-fluxa-ci-token')?.trim() ?? '';
+    const authHeader = req.headers.get('authorization') ?? '';
+    const bearerToken = authHeader.startsWith('Bearer flx_ci_') ? authHeader.slice(7).trim() : '';
+    const raw = headerToken || bearerToken;
+    if (!raw) return null;
+    const hash = await hashCiToken(raw);
+    const tokens = store.state.ciTokens ?? [];
+    const match = tokens.find((t) => t.tokenHash === hash);
+    if (!match) return null;
+    match.lastUsedAt = Date.now();
+    return match;
+  }
+
+  // -------------------------------------------------------------------------
+  // CI API Tokens (used by GitLab CI / GitHub Actions / Jenkins to push tags)
+  // -------------------------------------------------------------------------
+
+  app.get('/api/ci-tokens', (c) => {
+    const actor = requireActor(c);
+    if (!actor) return c.json({ error: 'Unauthorized' }, 401);
+    const store = c.get('store');
+    const perms = store.getUserPermissions(actor.email);
+    if (!perms.isSysAdmin && !perms.permissions.includes('*') && !perms.permissions.includes('role:manage')) {
+      return c.json({ error: 'Forbidden' }, 403);
+    }
+    const tokens = (store.state.ciTokens ?? [])
+      .map((t) => ({
+        id: t.id,
+        name: t.name,
+        tokenPrefix: t.tokenPrefix,
+        createdAt: t.createdAt,
+        createdBy: t.createdBy,
+        lastUsedAt: t.lastUsedAt ?? null,
+      }))
+      .sort((a, b) => b.createdAt - a.createdAt);
+    return c.json({ tokens });
+  });
+
+  app.post('/api/ci-tokens', async (c) => {
+    const actor = requireActor(c);
+    if (!actor) return c.json({ error: 'Unauthorized' }, 401);
+    const store = c.get('store');
+    const perms = store.getUserPermissions(actor.email);
+    if (!perms.isSysAdmin && !perms.permissions.includes('*') && !perms.permissions.includes('role:manage')) {
+      return c.json({ error: 'Forbidden' }, 403);
+    }
+    const body = (await c.req.json()) as { name?: string };
+    const name = body.name?.trim();
+    if (!name) return c.json({ error: 'Token name is required' }, 400);
+
+    const { raw, prefix } = generateCiToken();
+    const tokenHash = await hashCiToken(raw);
+    const entry = {
+      id: crypto.randomUUID(),
+      name,
+      tokenHash,
+      tokenPrefix: prefix,
+      createdAt: Date.now(),
+      createdBy: actor.email,
+    };
+    store.state.ciTokens = [...(store.state.ciTokens ?? []), entry];
+    store.recordAudit({
+      entityType: 'ci_token',
+      entityId: entry.id,
+      action: 'ci_token:create',
+      actorEmail: actor.email,
+      beforeJson: null,
+      afterJson: JSON.stringify({ id: entry.id, name: entry.name, tokenPrefix: entry.tokenPrefix }),
+    });
+    await store.persist();
+    return c.json(
+      {
+        id: entry.id,
+        name: entry.name,
+        tokenPrefix: entry.tokenPrefix,
+        createdAt: entry.createdAt,
+        createdBy: entry.createdBy,
+        token: raw,
+      },
+      201,
+    );
+  });
+
+  app.delete('/api/ci-tokens/:id', async (c) => {
+    const actor = requireActor(c);
+    if (!actor) return c.json({ error: 'Unauthorized' }, 401);
+    const store = c.get('store');
+    const perms = store.getUserPermissions(actor.email);
+    if (!perms.isSysAdmin && !perms.permissions.includes('*') && !perms.permissions.includes('role:manage')) {
+      return c.json({ error: 'Forbidden' }, 403);
+    }
+    const id = c.req.param('id');
+    const tokens = store.state.ciTokens ?? [];
+    const target = tokens.find((t) => t.id === id);
+    if (!target) return c.json({ error: 'CI token not found' }, 404);
+    store.state.ciTokens = tokens.filter((t) => t.id !== id);
+    store.recordAudit({
+      entityType: 'ci_token',
+      entityId: id,
+      action: 'ci_token:delete',
+      actorEmail: actor.email,
+      beforeJson: JSON.stringify({ id: target.id, name: target.name, tokenPrefix: target.tokenPrefix }),
+      afterJson: null,
+    });
+    await store.persist();
+    return c.json({ ok: true, id });
+  });
+
+  // -------------------------------------------------------------------------
+  // Service Tags (persisted local tags + CI report + optional GitHub fallback)
+  // -------------------------------------------------------------------------
+
   app.get('/api/services/:slug/tags', async (c) => {
     const idOrSlug = c.req.param('slug');
     const { state } = c.get('store');
     const service = state.services.find((s) => s.id === idOrSlug || s.slug === idOrSlug);
-    const repoRef = service?.repoRef || `https://github.com/fluxa-demo/${idOrSlug}`;
-    const provider = service?.repoProvider === 'github' ? new GitHubRepoProvider() : simRepo;
-    const tags = await provider.listTags(repoRef);
-    return c.json({ slug: service?.slug ?? idOrSlug, provider: provider.name, tags });
+    const storedTags = service
+      ? (state.serviceTags ?? [])
+          .filter((t) => t.serviceId === service.id)
+          .sort((a, b) => b.createdAt - a.createdAt)
+          .map((t) => ({
+            id: t.id,
+            name: t.name,
+            commitSha: t.commitSha,
+            url: t.url ?? '',
+            source: t.source,
+            createdAt: new Date(t.createdAt).toISOString(),
+            createdBy: t.createdBy ?? '',
+          }))
+      : [];
+
+    if (storedTags.length > 0) {
+      return c.json({ slug: service?.slug ?? idOrSlug, provider: 'fluxa', tags: storedTags });
+    }
+
+    if (service?.repoProvider === 'github') {
+      const repoRef = service.repoRef || `https://github.com/fluxa-demo/${idOrSlug}`;
+      const ghTags = await new GitHubRepoProvider().listTags(repoRef);
+      return c.json({
+        slug: service.slug,
+        provider: 'github',
+        tags: ghTags.map((t) => ({ ...t, source: 'github' as const })),
+      });
+    }
+
+    if (isDemoMode(c.env)) {
+      const repoRef = service?.repoRef || `https://github.com/fluxa-demo/${idOrSlug}`;
+      const tags = await simRepo.listTags(repoRef);
+      return c.json({
+        slug: service?.slug ?? idOrSlug,
+        provider: simRepo.name,
+        tags: tags.map((t) => ({ ...t, source: 'github' as const })),
+      });
+    }
+
+    return c.json({ slug: service?.slug ?? idOrSlug, provider: 'fluxa', tags: [] });
+  });
+
+  app.post('/api/services/:slug/tags', async (c) => {
+    const store = c.get('store');
+    const ciToken = await authenticateCiToken(c.req.raw, store);
+    const actor = ciToken ? null : requireActor(c);
+    if (!ciToken && !actor) {
+      return c.json({ error: 'Unauthorized: provide a valid session token or X-Fluxa-CI-Token header' }, 401);
+    }
+
+    const idOrSlug = c.req.param('slug');
+    const service = store.state.services.find((s) => s.id === idOrSlug || s.slug === idOrSlug);
+    if (!service) return c.json({ error: `Service "${idOrSlug}" not found` }, 404);
+
+    const body = (await c.req.json()) as {
+      name?: string;
+      tag?: string;
+      commitSha?: string;
+      sha?: string;
+      url?: string;
+      source?: 'ci' | 'manual' | 'github';
+    };
+    const name = (body.name ?? body.tag ?? '').trim();
+    if (!name) return c.json({ error: 'Tag name is required (e.g. v1.0.0)' }, 400);
+    const commitSha = (body.commitSha ?? body.sha ?? '').trim().slice(0, 12);
+    const url = body.url?.trim() || undefined;
+    const source: 'ci' | 'manual' | 'github' = ciToken
+      ? 'ci'
+      : body.source === 'ci' || body.source === 'github'
+        ? body.source
+        : 'manual';
+    const createdBy = ciToken ? `ci:${ciToken.name}` : actor!.email;
+
+    const list = store.state.serviceTags ?? [];
+    const existing = list.find((t) => t.serviceId === service.id && t.name === name);
+    let saved;
+    if (existing) {
+      existing.commitSha = commitSha || existing.commitSha;
+      existing.url = url ?? existing.url;
+      existing.source = source;
+      existing.createdAt = Date.now();
+      existing.createdBy = createdBy;
+      saved = existing;
+    } else {
+      saved = {
+        id: crypto.randomUUID(),
+        serviceId: service.id,
+        name,
+        commitSha,
+        url,
+        source,
+        createdAt: Date.now(),
+        createdBy,
+      };
+      store.state.serviceTags = [saved, ...list];
+    }
+
+    store.recordAudit({
+      entityType: 'service_tag',
+      entityId: saved.id,
+      action: existing ? 'service_tag:update' : 'service_tag:create',
+      actorEmail: createdBy,
+      beforeJson: null,
+      afterJson: JSON.stringify({ service: service.slug, name: saved.name, commitSha: saved.commitSha, source: saved.source }),
+    });
+    await store.persist();
+
+    return c.json(
+      {
+        id: saved.id,
+        slug: service.slug,
+        name: saved.name,
+        commitSha: saved.commitSha,
+        url: saved.url ?? '',
+        source: saved.source,
+        createdAt: new Date(saved.createdAt).toISOString(),
+        createdBy: saved.createdBy ?? '',
+      },
+      201,
+    );
+  });
+
+  app.delete('/api/services/:slug/tags/:tagId', async (c) => {
+    const actor = requireActor(c);
+    if (!actor) return c.json({ error: 'Unauthorized' }, 401);
+    const store = c.get('store');
+    const idOrSlug = c.req.param('slug');
+    const tagId = c.req.param('tagId');
+    const service = store.state.services.find((s) => s.id === idOrSlug || s.slug === idOrSlug);
+    if (!service) return c.json({ error: 'Service not found' }, 404);
+    const list = store.state.serviceTags ?? [];
+    const target = list.find((t) => t.serviceId === service.id && (t.id === tagId || t.name === tagId));
+    if (!target) return c.json({ error: 'Tag not found' }, 404);
+    store.state.serviceTags = list.filter((t) => t.id !== target.id);
+    store.recordAudit({
+      entityType: 'service_tag',
+      entityId: target.id,
+      action: 'service_tag:delete',
+      actorEmail: actor.email,
+      beforeJson: JSON.stringify({ service: service.slug, name: target.name }),
+      afterJson: null,
+    });
+    await store.persist();
+    return c.json({ ok: true, id: target.id });
   });
 
   // -------------------------------------------------------------------------

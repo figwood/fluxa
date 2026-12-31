@@ -45,6 +45,10 @@ textarea {
   min-height: 100vh;
 }
 
+.layout.sidebar-hidden {
+  grid-template-columns: 1fr;
+}
+
 .sidebar {
   background: #0f172a;
   color: #e2e8f0;

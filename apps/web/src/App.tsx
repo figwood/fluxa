@@ -244,7 +244,8 @@ export function App() {
   const [editingEnvRow, setEditingEnvRow] = useState<{ envKey: 'staging' | 'prod'; scope: 'system' | 'service'; key: string; value: string; isSecret: boolean } | null>(null);
   const [createReleaseErrors, setCreateReleaseErrors] = useState<string[]>([]);
   const [statusMenuOpen, setStatusMenuOpen] = useState(false);
-  const [isTransitioning, setIsTransitioning] = useState(false);
+  const [activeOperationLabel, setActiveOperationLabel] = useState<string | null>(null);
+  const [sidebarCollapsed, setSidebarCollapsed] = useState(false);
   const [releaseDetailTab, setReleaseDetailTab] = useState<'details' | 'history'>('details');
   const [editingCcTo, setEditingCcTo] = useState(false);
   const [ccToDraft, setCcToDraft] = useState('');
@@ -546,20 +547,48 @@ export function App() {
     }
   }
 
-  async function handleTransition(releaseId: string, transitionKey: string) {
+  function getOperationProgressLabel(transitionKey: string, transitionName?: string): string {
+    switch (transitionKey) {
+      case 'start':
+        return 'Checking conflicts & deploying staging...';
+      case 'recheck_conflict':
+        return 'Re-checking conflicts...';
+      case 'deploy_staging':
+      case 'retry_staging':
+        return 'Deploying staging...';
+      case 'deploy':
+        return 'Deploying production...';
+      case 'qa_approve':
+        return 'Approving QA...';
+      case 'qa_reject':
+        return 'Rejecting QA...';
+      case 'approve':
+        return 'Approving production...';
+      case 'reject':
+        return 'Rejecting release...';
+      case 'terminate':
+        return 'Terminating release...';
+      case 'rollback':
+        return 'Rolling back production...';
+      default:
+        return transitionName ? `${transitionName}...` : 'Executing...';
+    }
+  }
+
+  async function handleTransition(releaseId: string, transitionKey: string, transitionName?: string) {
     setStatusMenuOpen(false);
-    setIsTransitioning(true);
+    setActiveOperationLabel(getOperationProgressLabel(transitionKey, transitionName));
     try {
       await apiRequest(`/api/releases/${releaseId}/transition`, {
         method: 'POST',
         body: JSON.stringify({ transitionKey }),
       });
       await refreshAll();
-      notify(`Executed transition: ${transitionKey}`);
+      notify(`Executed transition: ${transitionName ?? transitionKey}`);
     } catch (err) {
       notify(err instanceof Error ? err.message : 'Transition denied', true);
     } finally {
-      setIsTransitioning(false);
+      setActiveOperationLabel(null);
     }
   }
 
@@ -636,6 +665,8 @@ export function App() {
   ];
 
   const visibleNavItems = navItems.filter((item) => item.visible);
+  const canToggleSidebar = visibleNavItems.length > 1;
+  const showSidebar = canToggleSidebar && !sidebarCollapsed;
 
   function canAccessTab(t: TabKey): boolean {
     if (t === 'statistics' || t === 'catalog') return isLead;
@@ -643,42 +674,59 @@ export function App() {
     return true;
   }
 
-  function copyCurrentUrl() {
-    navigator.clipboard?.writeText(window.location.href).then(
-      () => notify('Link copied to clipboard'),
-      () => notify(window.location.href),
-    );
-  }
-
   return (
-    <div className="layout">
-      <aside className="sidebar">
-        <div
-          className="brand"
-          style={{ cursor: 'pointer' }}
-          onClick={() => navigate({ page: 'releases' })}
-        >
-          <img src="/fluxa-icon.jpg" alt="Fluxa" className="brand-icon" />
-          <div className="brand-name">Fluxa</div>
-        </div>
+    <div className={`layout ${showSidebar ? '' : 'sidebar-hidden'}`}>
+      {showSidebar && (
+        <aside className="sidebar">
+          <div
+            className="brand"
+            style={{ cursor: 'pointer' }}
+            onClick={() => navigate({ page: 'releases' })}
+          >
+            <img src="/fluxa-icon.jpg" alt="Fluxa" className="brand-icon" />
+            <div className="brand-name">Fluxa</div>
+          </div>
 
-        <nav className="nav">
-          {visibleNavItems.map((item) => (
-            <button
-              key={item.key}
-              type="button"
-              className={`nav-btn ${tab === item.key ? 'active' : ''}`}
-              onClick={() => navigate(item.route)}
-            >
-              <span>{item.label}</span>
-            </button>
-          ))}
-        </nav>
-      </aside>
+          <nav className="nav">
+            {visibleNavItems.map((item) => (
+              <button
+                key={item.key}
+                type="button"
+                className={`nav-btn ${tab === item.key ? 'active' : ''}`}
+                onClick={() => navigate(item.route)}
+              >
+                <span>{item.label}</span>
+              </button>
+            ))}
+          </nav>
+        </aside>
+      )}
 
       <div className="main">
         <header className="topbar">
-          <h1 className="topbar-title">{navItems.find((n) => n.key === tab)?.label ?? 'Releases'}</h1>
+          <div className="row" style={{ gap: 10 }}>
+            {canToggleSidebar && (
+              <button
+                type="button"
+                className="btn btn-sm"
+                title={showSidebar ? 'Hide sidebar menu' : 'Show sidebar menu'}
+                onClick={() => setSidebarCollapsed((v) => !v)}
+              >
+                {showSidebar ? '☰ Hide Menu' : '☰ Menu'}
+              </button>
+            )}
+            {!showSidebar && (
+              <div
+                className="row"
+                style={{ gap: 8, cursor: 'pointer', marginRight: 6 }}
+                onClick={() => navigate({ page: 'releases' })}
+              >
+                <img src="/fluxa-icon.jpg" alt="Fluxa" className="brand-icon" style={{ width: 24, height: 24 }} />
+                <strong style={{ fontSize: 15 }}>Fluxa</strong>
+              </div>
+            )}
+            <h1 className="topbar-title">{navItems.find((n) => n.key === tab)?.label ?? 'Releases'}</h1>
+          </div>
           <div className="topbar-right">
             <span className="muted">Persona:</span>
             <select
@@ -1708,11 +1756,10 @@ export function App() {
                                 <table>
                                   <thead>
                                     <tr>
-                                      <th>Run ID</th>
+                                      <th>Executed At</th>
                                       <th>Env</th>
                                       <th>Version</th>
                                       <th>Status</th>
-                                      <th>Executed At</th>
                                       <th>Duration</th>
                                       <th>Artifacts</th>
                                     </tr>
@@ -1729,13 +1776,12 @@ export function App() {
                                             : `${durationMs}ms`;
                                       return (
                                         <tr key={d.id}>
-                                          <td className="mono">{d.id.slice(0, 8)}</td>
-                                          <td><span className="badge">{d.envKey}</span></td>
-                                          <td className="mono">{d.version}</td>
-                                          <td><span className={statusBadgeClass(d.status)}>{d.status}</span></td>
                                           <td className="mono muted" style={{ whiteSpace: 'nowrap', fontSize: 12 }}>
                                             {d.startedAt ? new Date(d.startedAt).toLocaleString() : '—'}
                                           </td>
+                                          <td><span className="badge">{d.envKey}</span></td>
+                                          <td className="mono">{d.version}</td>
+                                          <td><span className={statusBadgeClass(d.status)}>{d.status}</span></td>
                                           <td className="mono" style={{ whiteSpace: 'nowrap' }}>{durationLabel}</td>
                                           <td>
                                             <div className="row">
@@ -1803,10 +1849,10 @@ export function App() {
                             className={`jira-status-trigger ${statusTriggerClass}`}
                             aria-haspopup="menu"
                             aria-expanded={statusMenuOpen}
-                            disabled={isTransitioning}
+                            disabled={Boolean(activeOperationLabel)}
                             onClick={() => setStatusMenuOpen((v) => !v)}
                           >
-                            <span>{isTransitioning ? 'Processing...' : (currentStatusMeta?.name ?? selectedRelease.statusKey)}</span>
+                            <span>{activeOperationLabel ?? (currentStatusMeta?.name ?? selectedRelease.statusKey)}</span>
                             <span style={{ fontSize: 11, opacity: 0.9 }}>▾</span>
                           </button>
 
@@ -1830,7 +1876,7 @@ export function App() {
                                         type="button"
                                         role="menuitem"
                                         className={`jira-status-item ${isDanger ? 'danger' : ''}`}
-                                        onClick={() => handleTransition(selectedRelease.id, tr.transitionKey)}
+                                        onClick={() => handleTransition(selectedRelease.id, tr.transitionKey, tr.name)}
                                       >
                                         <span className="jira-status-item-label">{tr.name}</span>
                                         <span className="jira-status-item-target">→ {tr.toStatusKey}</span>

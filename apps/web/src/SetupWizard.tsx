@@ -923,6 +923,22 @@ export function SetupWizard({ needsAdmin, onNotify, onComplete, onAdminCreated, 
                 <div style={{ fontSize: 24, fontWeight: 700 }}>2</div>
               </div>
             </div>
+            <div
+              style={{
+                marginBottom: 20,
+                padding: '12px 14px',
+                borderRadius: 8,
+                background: 'rgba(245, 158, 11, 0.1)',
+                border: '1px solid rgba(245, 158, 11, 0.35)',
+                color: '#92400e',
+                fontSize: 13,
+                lineHeight: 1.5,
+              }}
+            >
+              <strong>Next step — maintain service tags:</strong> Before creating your first release, go to{' '}
+              <strong>Service Catalog → Services → Tags</strong> to add version tags manually, or generate a CI token in{' '}
+              <strong>Audit &amp; RBAC → CI API Tokens</strong> and push tags automatically from GitLab CI, GitHub Actions, or Jenkins.
+            </div>
             <div className="row" style={{ justifyContent: 'space-between', flexWrap: 'wrap', gap: 10 }}>
               <button type="button" className="btn" onClick={() => setStep(5)}>← Back</button>
               <div className="row" style={{ gap: 8 }}>

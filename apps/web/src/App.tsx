@@ -266,6 +266,7 @@ export function App() {
     description: '',
     permissions: '',
   });
+  const [showRoleModal, setShowRoleModal] = useState(false);
   const [newSys, setNewSys] = useState({ code: '', name: '', description: '', ownerEmail: 'lead@fluxa.dev', envKeys: ['staging', 'prod'] as string[], notifyGroupId: '' });
   const [newEnv, setNewEnv] = useState({ key: '', name: '', runtimeType: 'k8s' as 'k8s' | 'vm', requiresApproval: false, runtimeConfigJson: '{}' });
   const [newSvc, setNewSvc] = useState({ systemId: 'sys-payments', slug: '', name: '', repoProvider: 'github', repoRef: '' });
@@ -698,6 +699,7 @@ export function App() {
         notify(`Role "${name}" created`);
       }
       setRoleForm({ id: '', name: '', scope: 'system', description: '', permissions: '' });
+      setShowRoleModal(false);
       await refreshAll();
     } catch (err) {
       notify(err instanceof Error ? err.message : 'Failed to save role', true);
@@ -712,6 +714,7 @@ export function App() {
       description: role.description ?? '',
       permissions: role.permissions.map((p) => p.permission).join(', '),
     });
+    setShowRoleModal(true);
   }
 
   async function handleDeleteRole(role: RoleItem) {
@@ -2704,80 +2707,17 @@ export function App() {
             <>
               <div className="card">
                 <div className="card-header">
-                  <h2 className="card-title">{roleForm.id ? 'Edit Role' : 'Create Role'}</h2>
-                  {roleForm.id && (
-                    <button
-                      type="button"
-                      className="btn btn-sm"
-                      onClick={() => setRoleForm({ id: '', name: '', scope: 'system', description: '', permissions: '' })}
-                    >
-                      Cancel Edit
-                    </button>
-                  )}
-                </div>
-                <form onSubmit={handleSaveRole}>
-                  <div className="form-grid" style={{ display: 'grid', gridTemplateColumns: 'repeat(2, minmax(0, 1fr))', gap: 12 }}>
-                    <div className="field">
-                      <label>Name</label>
-                      <input
-                        className="input"
-                        placeholder="e.g. release_manager"
-                        value={roleForm.name}
-                        onChange={(e) => setRoleForm({ ...roleForm, name: e.target.value })}
-                        required
-                      />
-                    </div>
-                    <div className="field">
-                      <label>Scope</label>
-                      <select
-                        className="select"
-                        style={{ width: '100%' }}
-                        value={roleForm.scope}
-                        onChange={(e) => setRoleForm({ ...roleForm, scope: e.target.value === 'global' ? 'global' : 'system' })}
-                      >
-                        <option value="system">system</option>
-                        <option value="global">global</option>
-                      </select>
-                    </div>
-                    <div className="field" style={{ gridColumn: '1 / -1' }}>
-                      <label>Description</label>
-                      <input
-                        className="input"
-                        placeholder="Brief description of this role's responsibilities"
-                        value={roleForm.description}
-                        onChange={(e) => setRoleForm({ ...roleForm, description: e.target.value })}
-                      />
-                    </div>
-                    <div className="field" style={{ gridColumn: '1 / -1' }}>
-                      <label>Permissions (comma-separated)</label>
-                      <input
-                        className="input mono"
-                        placeholder="e.g. release:create, release:qa_approve, service:deploy"
-                        value={roleForm.permissions}
-                        onChange={(e) => setRoleForm({ ...roleForm, permissions: e.target.value })}
-                      />
-                    </div>
-                  </div>
-                  <div className="row" style={{ marginTop: 12, justifyContent: 'flex-end', gap: 8 }}>
-                    {roleForm.id && (
-                      <button
-                        type="button"
-                        className="btn"
-                        onClick={() => setRoleForm({ id: '', name: '', scope: 'system', description: '', permissions: '' })}
-                      >
-                        Cancel
-                      </button>
-                    )}
-                    <button type="submit" className="btn btn-primary">
-                      {roleForm.id ? 'Save Changes' : 'Create Role'}
-                    </button>
-                  </div>
-                </form>
-              </div>
-
-              <div className="card">
-                <div className="card-header">
                   <h2 className="card-title">RBAC Roles &amp; Permissions</h2>
+                  <button
+                    type="button"
+                    className="btn btn-primary"
+                    onClick={() => {
+                      setRoleForm({ id: '', name: '', scope: 'system', description: '', permissions: '' });
+                      setShowRoleModal(true);
+                    }}
+                  >
+                    + Create Role
+                  </button>
                 </div>
                 <div className="table-wrap">
                   <table>
@@ -2825,6 +2765,81 @@ export function App() {
                   </table>
                 </div>
               </div>
+
+              {showRoleModal && (
+                <div className="modal-backdrop" onClick={() => setShowRoleModal(false)}>
+                  <form
+                    className="modal"
+                    onClick={(e) => e.stopPropagation()}
+                    onSubmit={handleSaveRole}
+                  >
+                    <div className="modal-header">
+                      <h3 className="modal-title">{roleForm.id ? 'Edit Role' : 'Create Role'}</h3>
+                      <button
+                        type="button"
+                        className="btn btn-sm"
+                        onClick={() => setShowRoleModal(false)}
+                      >
+                        Close
+                      </button>
+                    </div>
+                    <div className="form-grid" style={{ display: 'grid', gridTemplateColumns: 'repeat(2, minmax(0, 1fr))', gap: 12 }}>
+                      <div className="field">
+                        <label>Name</label>
+                        <input
+                          className="input"
+                          placeholder="e.g. release_manager"
+                          value={roleForm.name}
+                          onChange={(e) => setRoleForm({ ...roleForm, name: e.target.value })}
+                          required
+                        />
+                      </div>
+                      <div className="field">
+                        <label>Scope</label>
+                        <select
+                          className="select"
+                          style={{ width: '100%' }}
+                          value={roleForm.scope}
+                          onChange={(e) => setRoleForm({ ...roleForm, scope: e.target.value === 'global' ? 'global' : 'system' })}
+                        >
+                          <option value="system">system</option>
+                          <option value="global">global</option>
+                        </select>
+                      </div>
+                      <div className="field" style={{ gridColumn: '1 / -1' }}>
+                        <label>Description</label>
+                        <input
+                          className="input"
+                          placeholder="Brief description of this role's responsibilities"
+                          value={roleForm.description}
+                          onChange={(e) => setRoleForm({ ...roleForm, description: e.target.value })}
+                        />
+                      </div>
+                      <div className="field" style={{ gridColumn: '1 / -1' }}>
+                        <label>Permissions (comma-separated)</label>
+                        <input
+                          className="input mono"
+                          placeholder="e.g. release:create, release:qa_approve, service:deploy"
+                          value={roleForm.permissions}
+                          onChange={(e) => setRoleForm({ ...roleForm, permissions: e.target.value })}
+                        />
+                      </div>
+                    </div>
+                    <div className="modal-footer" style={{ display: 'flex', justifyContent: 'flex-end', gap: 8, marginTop: 16 }}>
+                      <button
+                        type="button"
+                        className="btn"
+                        onClick={() => setShowRoleModal(false)}
+                      >
+                        Cancel
+                      </button>
+                      <button type="submit" className="btn btn-primary">
+                        {roleForm.id ? 'Save Changes' : 'Create Role'}
+                      </button>
+                    </div>
+                  </form>
+                </div>
+              )}
             </>
           )}
         </main>

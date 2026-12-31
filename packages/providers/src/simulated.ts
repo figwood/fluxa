@@ -32,9 +32,25 @@ export class SimulatedRepoProvider implements RepoProvider {
 
 export class SimulatedDeployProvider implements DeployProvider {
   readonly name = 'simulated';
+  private readonly delayMs: number;
+
+  constructor(options?: { delayMs?: number }) {
+    this.delayMs = options?.delayMs ?? 0;
+  }
+
+  private async simulateLatency(): Promise<number> {
+    if (this.delayMs <= 0) return 0;
+    const jitter = Math.floor((Math.random() - 0.5) * Math.min(600, this.delayMs * 0.5));
+    const waitMs = Math.max(20, this.delayMs + jitter);
+    await new Promise((resolve) => setTimeout(resolve, waitMs));
+    return waitMs;
+  }
 
   async deploy(req: DeployRequest): Promise<DeployResult> {
+    const started = Date.now();
+    await this.simulateLatency();
     const shouldFail = req.version.includes('fail');
+    const elapsedMs = Date.now() - started;
     return {
       externalId: `sim-${req.deploymentId}`,
       status: shouldFail ? 'failed' : 'succeeded',
@@ -42,19 +58,22 @@ export class SimulatedDeployProvider implements DeployProvider {
         `[fluxa:simulated] Deploying ${req.serviceSlug}@${req.version} to ${req.envKey}`,
         `[fluxa:simulated] Loaded ${Object.keys(req.envVars).length} resolved env vars`,
         shouldFail
-          ? `[fluxa:simulated] ERROR: Simulated health probe failed for ${req.version}`
-          : `[fluxa:simulated] Deployment healthy and serving traffic`,
+          ? `[fluxa:simulated] ERROR: Simulated health probe failed for ${req.version} (${elapsedMs}ms)`
+          : `[fluxa:simulated] Deployment healthy and serving traffic (${elapsedMs}ms)`,
       ],
     };
   }
 
   async rollback(req: DeployRequest & { targetVersion: string }): Promise<DeployResult> {
+    const started = Date.now();
+    await this.simulateLatency();
+    const elapsedMs = Date.now() - started;
     return {
       externalId: `sim-rb-${req.deploymentId}`,
       status: 'succeeded',
       logs: [
         `[fluxa:simulated] Rolling back ${req.serviceSlug} in ${req.envKey} to ${req.targetVersion}`,
-        `[fluxa:simulated] Rollback completed successfully`,
+        `[fluxa:simulated] Rollback completed successfully (${elapsedMs}ms)`,
       ],
     };
   }

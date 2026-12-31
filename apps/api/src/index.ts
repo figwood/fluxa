@@ -71,8 +71,9 @@ type AppVariables = {
   jwtSecret: string;
 };
 
+const isTestRuntime = typeof process !== 'undefined' && Boolean(process.env?.VITEST);
 const simRepo = new SimulatedRepoProvider();
-const simDeploy = new SimulatedDeployProvider();
+const simDeploy = new SimulatedDeployProvider({ delayMs: isTestRuntime ? 40 : 1200 });
 const consoleNotifier = new ConsoleNotifierProvider();
 
 function safeJsonParse<T>(raw: string | null | undefined, fallback: T): T {

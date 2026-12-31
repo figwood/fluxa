@@ -103,7 +103,17 @@ interface ReleaseItem {
     stagingPrevVersion?: string;
     prodPrevVersion?: string;
   }>;
-  deployments: Array<{ id: string; serviceId: string; envKey: string; version: string; status: string; snapshotR2Key: string | null; logR2Key: string | null }>;
+  deployments: Array<{
+    id: string;
+    serviceId: string;
+    envKey: string;
+    version: string;
+    status: string;
+    snapshotR2Key: string | null;
+    logR2Key: string | null;
+    startedAt?: number | null;
+    finishedAt?: number | null;
+  }>;
   conflictCheck?: {
     passed: boolean;
     issues: Array<{
@@ -234,6 +244,7 @@ export function App() {
   const [editingEnvRow, setEditingEnvRow] = useState<{ envKey: 'staging' | 'prod'; scope: 'system' | 'service'; key: string; value: string; isSecret: boolean } | null>(null);
   const [createReleaseErrors, setCreateReleaseErrors] = useState<string[]>([]);
   const [statusMenuOpen, setStatusMenuOpen] = useState(false);
+  const [isTransitioning, setIsTransitioning] = useState(false);
   const [releaseDetailTab, setReleaseDetailTab] = useState<'details' | 'history'>('details');
   const [editingCcTo, setEditingCcTo] = useState(false);
   const [ccToDraft, setCcToDraft] = useState('');
@@ -536,16 +547,19 @@ export function App() {
   }
 
   async function handleTransition(releaseId: string, transitionKey: string) {
+    setStatusMenuOpen(false);
+    setIsTransitioning(true);
     try {
       await apiRequest(`/api/releases/${releaseId}/transition`, {
         method: 'POST',
         body: JSON.stringify({ transitionKey }),
       });
-      setStatusMenuOpen(false);
       await refreshAll();
       notify(`Executed transition: ${transitionKey}`);
     } catch (err) {
       notify(err instanceof Error ? err.message : 'Transition denied', true);
+    } finally {
+      setIsTransitioning(false);
     }
   }
 
@@ -1698,24 +1712,40 @@ export function App() {
                                       <th>Env</th>
                                       <th>Version</th>
                                       <th>Status</th>
+                                      <th>Executed At</th>
+                                      <th>Duration</th>
                                       <th>Artifacts</th>
                                     </tr>
                                   </thead>
                                   <tbody>
-                                    {selectedRelease.deployments.map((d) => (
-                                      <tr key={d.id}>
-                                        <td className="mono">{d.id.slice(0, 8)}</td>
-                                        <td><span className="badge">{d.envKey}</span></td>
-                                        <td className="mono">{d.version}</td>
-                                        <td><span className={statusBadgeClass(d.status)}>{d.status}</span></td>
-                                        <td>
-                                          <div className="row">
-                                            <button type="button" className="btn btn-sm" onClick={() => handleViewDeploymentArtifact(d.id, 'logs')}>Logs</button>
-                                            <button type="button" className="btn btn-sm" onClick={() => handleViewDeploymentArtifact(d.id, 'snapshot')}>Snapshot</button>
-                                          </div>
-                                        </td>
-                                      </tr>
-                                    ))}
+                                    {selectedRelease.deployments.map((d) => {
+                                      const durationMs =
+                                        d.startedAt && d.finishedAt ? Math.max(0, d.finishedAt - d.startedAt) : null;
+                                      const durationLabel =
+                                        durationMs === null
+                                          ? '—'
+                                          : durationMs >= 1000
+                                            ? `${(durationMs / 1000).toFixed(2)}s`
+                                            : `${durationMs}ms`;
+                                      return (
+                                        <tr key={d.id}>
+                                          <td className="mono">{d.id.slice(0, 8)}</td>
+                                          <td><span className="badge">{d.envKey}</span></td>
+                                          <td className="mono">{d.version}</td>
+                                          <td><span className={statusBadgeClass(d.status)}>{d.status}</span></td>
+                                          <td className="mono muted" style={{ whiteSpace: 'nowrap', fontSize: 12 }}>
+                                            {d.startedAt ? new Date(d.startedAt).toLocaleString() : '—'}
+                                          </td>
+                                          <td className="mono" style={{ whiteSpace: 'nowrap' }}>{durationLabel}</td>
+                                          <td>
+                                            <div className="row">
+                                              <button type="button" className="btn btn-sm" onClick={() => handleViewDeploymentArtifact(d.id, 'logs')}>Logs</button>
+                                              <button type="button" className="btn btn-sm" onClick={() => handleViewDeploymentArtifact(d.id, 'snapshot')}>Snapshot</button>
+                                            </div>
+                                          </td>
+                                        </tr>
+                                      );
+                                    })}
                                   </tbody>
                                 </table>
                               </div>
@@ -1773,9 +1803,10 @@ export function App() {
                             className={`jira-status-trigger ${statusTriggerClass}`}
                             aria-haspopup="menu"
                             aria-expanded={statusMenuOpen}
+                            disabled={isTransitioning}
                             onClick={() => setStatusMenuOpen((v) => !v)}
                           >
-                            <span>{currentStatusMeta?.name ?? selectedRelease.statusKey}</span>
+                            <span>{isTransitioning ? 'Processing...' : (currentStatusMeta?.name ?? selectedRelease.statusKey)}</span>
                             <span style={{ fontSize: 11, opacity: 0.9 }}>▾</span>
                           </button>
 

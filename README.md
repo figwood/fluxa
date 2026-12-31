@@ -17,7 +17,7 @@ Fluxa is a full-stack TypeScript IDP that brings release orchestration, visual a
 
 ## Usage Tutorial
 
-For a complete feature walkthrough with annotated screenshots—covering persona permissions, multi-condition filtering & CSV export, release creation, ticket transitions, statistics, Service Catalog, visual workflow customization, and RBAC administration—see **[TUTORIAL.md](./TUTORIAL.md)**.
+For a complete feature walkthrough with annotated screenshots—covering persona permissions, multi-condition filtering & CSV export, release creation, ticket transitions, statistics, Service Catalog (including Notify Groups), visual workflow customization, and RBAC administration—see **[TUTORIAL.md](./TUTORIAL.md)**.
 
 ---
 
@@ -25,6 +25,7 @@ For a complete feature walkthrough with annotated screenshots—covering persona
 
 - **Extensible Release Workflows**: Workflows are fully configurable rather than hardcoded. Teams can define custom release pipelines, statuses, transitions, approval gates, and JSON actions to match their actual delivery processes, starting from built-in templates such as **Golden Path Release** and **Environment Variables Release**.
 - **Visual Top-Down Workflow Engine**: Jira-inspired top-down flowchart editor supporting node dragging, auto-layout, zero-`eval` JSON guard rules, status `On-Enter Actions`, and transition `Actions` (`deploy`, `rollback`, `notify`, `assign`).
+- **Notify Groups & Scriptable Notifications**: Manage notification groups under **Service Catalog → Notify Groups** with full CRUD across 10 mainstream channels (`slack`, `lark`, `dingtalk`, `wecom`, `teams`, `discord`, `telegram`, `webhook`, `email`, and `pagerduty`). Systems bind directly to a Notify Group, and workflow `notify` actions can target a specific group or dynamically route to the release system's group using `"notifyGroupId": "$system.notifyGroupId"` (with automatic webhook POST delivery when the target is an HTTP(S) URL).
 - **Conflict Detection**: Detects conflicts before release so issues can be caught and resolved prior to deployment.
 - **Jira-Style Ticket Operations & Traceability**: Permission-filtered **Operations** status dropdown, reporter-triggered `terminated` state from any stage, `retry_staging` support, per-deployment execution timestamps & durations, and a complete ticket **Activity Log**.
 - **Multi-Condition Filtering & CSV Export**: Combine multiple filter criteria (keyword, status, system, service, workflow, environment, reporter, assignee, and preset or custom time ranges) to accurately locate specific release records and export results to **CSV**.

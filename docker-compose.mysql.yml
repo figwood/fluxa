@@ -1,0 +1,44 @@
+services:
+  mysql:
+    image: mysql:8.4
+    container_name: fluxa-mysql
+    restart: unless-stopped
+    environment:
+      MYSQL_ROOT_PASSWORD: ${MYSQL_ROOT_PASSWORD:-rootpass}
+      MYSQL_DATABASE: ${MYSQL_DATABASE:-fluxa}
+      MYSQL_USER: ${MYSQL_USER:-fluxa}
+      MYSQL_PASSWORD: ${MYSQL_PASSWORD:-fluxa}
+    ports:
+      - "${MYSQL_PORT:-3306}:3306"
+    volumes:
+      - fluxa_mysql_data:/var/lib/mysql
+    healthcheck:
+      test: ["CMD-SHELL", "mysqladmin ping -h localhost -u$$MYSQL_USER -p$$MYSQL_PASSWORD"]
+      interval: 5s
+      timeout: 5s
+      retries: 15
+
+  fluxa:
+    build: .
+    container_name: fluxa
+    restart: unless-stopped
+    depends_on:
+      mysql:
+        condition: service_healthy
+    ports:
+      - "${PORT:-3000}:3000"
+    environment:
+      NODE_ENV: production
+      PORT: 3000
+      STATIC_DIR: /app/public
+      DB_DRIVER: mysql
+      DATABASE_URL: ${DATABASE_URL:-mysql://fluxa:fluxa@mysql:3306/fluxa}
+      ARTIFACTS_DIR: /data/artifacts
+      JWT_SECRET: ${JWT_SECRET:-change-me-in-production}
+      ENCRYPTION_KEY: ${ENCRYPTION_KEY:-Zmx1eGEtZGV2LWVuY3J5cHRpb24ta2V5LTMydi0xMjM=}
+    volumes:
+      - fluxa_data:/data
+
+volumes:
+  fluxa_mysql_data:
+  fluxa_data:

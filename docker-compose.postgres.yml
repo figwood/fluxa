@@ -1,0 +1,43 @@
+services:
+  postgres:
+    image: postgres:16-alpine
+    container_name: fluxa-postgres
+    restart: unless-stopped
+    environment:
+      POSTGRES_USER: ${POSTGRES_USER:-fluxa}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-fluxa}
+      POSTGRES_DB: ${POSTGRES_DB:-fluxa}
+    ports:
+      - "${POSTGRES_PORT:-5432}:5432"
+    volumes:
+      - fluxa_postgres_data:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U ${POSTGRES_USER:-fluxa} -d ${POSTGRES_DB:-fluxa}"]
+      interval: 5s
+      timeout: 5s
+      retries: 10
+
+  fluxa:
+    build: .
+    container_name: fluxa
+    restart: unless-stopped
+    depends_on:
+      postgres:
+        condition: service_healthy
+    ports:
+      - "${PORT:-3000}:3000"
+    environment:
+      NODE_ENV: production
+      PORT: 3000
+      STATIC_DIR: /app/public
+      DB_DRIVER: postgres
+      DATABASE_URL: ${DATABASE_URL:-postgresql://fluxa:fluxa@postgres:5432/fluxa}
+      ARTIFACTS_DIR: /data/artifacts
+      JWT_SECRET: ${JWT_SECRET:-change-me-in-production}
+      ENCRYPTION_KEY: ${ENCRYPTION_KEY:-Zmx1eGEtZGV2LWVuY3J5cHRpb24ta2V5LTMydi0xMjM=}
+    volumes:
+      - fluxa_data:/data
+
+volumes:
+  fluxa_postgres_data:
+  fluxa_data:

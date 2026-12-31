@@ -2,7 +2,7 @@
 
 > An Internal Developer Platform (IDP) for self-service releases, visual workflow governance, and environment configuration management.
 
-Fluxa is a full-stack TypeScript IDP designed for self-hosted, **Docker-first** deployment. It combines release orchestration, visual approval pipelines, environment variable releases, automated conflict detection, and scoped RBAC in a single lightweight application.
+Fluxa is a full-stack TypeScript IDP that combines release orchestration, visual approval pipelines, environment variable releases, automated conflict detection, and scoped RBAC in a single lightweight application. It supports multiple persistence backends including **PostgreSQL**, **MySQL**, local file storage, and Cloudflare D1.
 
 ## Architecture Overview
 
@@ -10,16 +10,16 @@ Fluxa is a full-stack TypeScript IDP designed for self-hosted, **Docker-first** 
 fluxa/
 ├── packages/
 │   ├── shared/      # Zod schemas, scoped RBAC, JSON Rule DSL, conflict checks, env inheritance
-│   ├── db/          # Drizzle ORM schema (SQLite / D1-compatible) + demo seed data
+│   ├── db/          # Drizzle ORM schema + demo seed data
 │   └── providers/   # Pluggable Repo / Deploy / Notifier interfaces + Simulated / GitHub / Webhook adapters
 └── apps/
-    ├── api/         # Hono API server with persistent storage and audit logging
+    ├── api/         # Hono API server with pluggable persistence (PostgreSQL, MySQL, file, D1) and audit logging
     └── web/         # Vite + React 19 SPA
 ```
 
 ## Project Highlights
 
-1. **Simple Docker-First Self-Hosting**: Runs as a single container serving both the Vite SPA and the Hono `/api/*` backend on port `3000`, with persistent storage mounted via a Docker volume (`/data`). Zero external message queues or multi-service setups required.
+1. **Flexible Storage & Deployment**: Supports **PostgreSQL**, **MySQL**, local JSON file storage, and Cloudflare D1 out of the box via a minimal persistence interface (`DB_DRIVER` / `DATABASE_URL`), so you can run it against your existing database or standalone with minimal operational overhead.
 2. **Visual Top-Down Workflow Engine**: Jira-inspired top-down flowchart editor supporting node dragging, auto-layout, status/transition editing, guard rules (zero-`eval` JSON Rule DSL), status-level `onEnterActions`, transition-level `actions` (`deploy`, `rollback`, `notify`, `assign`), and configurable conflict-check rules.
 3. **Dual Release Workflows**:
    - **Golden Path Release (`wf-golden-path`)**: Multi-service version releases following `draft → conflict_check → staging_deploying → qa_review → pending_approval → prod_deploying → released`, with automatic advancement after staging and production deployments.
@@ -79,7 +79,7 @@ Organized into three focused sub-tabs with modal-based creation forms:
 
 - Node.js `>= 22.18.0`
 - pnpm `>= 10` (`packageManager`: `pnpm@12.21.0`)
-- Docker & Docker Compose (for containerized deployment)
+- Optional: PostgreSQL 16+, MySQL 8+, or Docker & Docker Compose
 
 ### 1. Install Dependencies
 
@@ -122,17 +122,47 @@ pnpm --filter @fluxa/web build
 pnpm db:generate
 ```
 
-### 5. Deployment
+### 5. Configuration & Deployment
 
-#### Docker (Recommended)
+Fluxa automatically selects its storage backend in the Node.js runtime based on `DB_DRIVER` and `DATABASE_URL`:
+
+| Variable | Description | Default |
+| --- | --- | --- |
+| `PORT` | HTTP server port | `3000` |
+| `DB_DRIVER` | Storage driver: `file`, `postgres`, or `mysql` (auto-detected from `DATABASE_URL` when omitted) | `file` |
+| `DATABASE_URL` | PostgreSQL or MySQL connection string (`postgresql://...` or `mysql://...`) | — |
+| `DATA_DIR` / `FLUXA_DATA_FILE` | File storage directory/path when using `DB_DRIVER=file` | `/data` / `/data/fluxa-store.json` |
+| `JWT_SECRET` | Secret used to sign session tokens | — |
+| `ENCRYPTION_KEY` | Base64 32-byte key (or passphrase derived via SHA-256) for encrypting secrets | — |
+
+#### With PostgreSQL (Docker Compose)
+
+```bash
+docker compose -f docker-compose.postgres.yml up -d --build
+```
+
+#### With MySQL (Docker Compose)
+
+```bash
+docker compose -f docker-compose.mysql.yml up -d --build
+```
+
+#### Standalone File Storage (Docker Compose)
 
 ```bash
 cp .env.example .env
 docker compose up -d --build
 ```
 
-The container serves both the built SPA and the `/api/*` endpoints on port `3000`, persisting data in the `fluxa_data` volume (`/data`).
+#### Run Directly with Node.js
+
+```bash
+pnpm build
+DB_DRIVER=postgres DATABASE_URL=postgresql://fluxa:fluxa@localhost:5432/fluxa STATIC_DIR=./apps/web/dist node apps/api/dist/node.js
+# or MySQL:
+DB_DRIVER=mysql DATABASE_URL=mysql://fluxa:fluxa@localhost:3306/fluxa STATIC_DIR=./apps/web/dist node apps/api/dist/node.js
+```
 
 #### Live Demo (Cloudflare Workers)
 
-The hosted demo site is additionally deployed on Cloudflare Workers (with D1 for persistence) purely for convenient online previewing.
+The hosted demo site is additionally deployed on Cloudflare Workers (with D1 for persistence) for convenient online previewing.

@@ -6,13 +6,32 @@ This tutorial walks through Fluxa's core features, role-based access model, rele
 
 ---
 
-## 1. Role-Based Personas & Navigation
+## 1. Initial Setup Wizard (`DEMO=0`)
 
-Fluxa adapts its navigation menu and permitted ticket transitions to the signed-in user's permissions. In demo mode, use the **Persona** selector in the top-right header to switch roles:
+Fluxa supports two startup modes controlled by the `DEMO` environment variable:
+
+- **`DEMO=1` (default)**: Starts in demo mode with pre-seeded accounts, systems, services, workflows, and releases.
+- **`DEMO=0`**: Starts with a clean database (built-in roles and default workflows only) and launches the **7-step Initial Setup Wizard** on first visit. Once completed, Fluxa persists a `setupCompleted` marker in the database so subsequent restarts open the normal email/password login screen instead of re-running the wizard.
+
+The full-width Setup Wizard guides you through:
+
+1. **Admin**: Create the first global `admin` account with a display name, email, and login password (with confirmation and visibility toggle).
+2. **Members**: Add team members and assign their initial roles (`tech_leader`, `qa`, `developer`, etc.).
+3. **Environments**: Define runtime environments (`k8s` or `vm`) with a `Key` and `Name` that Fluxa can pass to external CD platforms such as Jenkins or ArgoCD. Approval gates are configured inside workflows.
+4. **Notify Groups**: Configure notification channels (`slack`, `lark`, `dingtalk`, `wecom`, `teams`, `discord`, `telegram`, `webhook`, `email`, `pagerduty`) and verify delivery with the **Test Notification** button.
+5. **Systems**: Create projects (with `staging` and `prod` enabled automatically), link a Notify Group, and assign member roles per system using the labeled **System / Member / Role** form.
+6. **Services**: Register services and their Git repositories under each system.
+7. **Finish**: Review your setup summary. Fluxa reminds you to maintain version tags—either manually under **Service Catalog → Services → Tags** or automatically via CI API tokens—and routes you to **Service Catalog** (or **Releases**) when you finish.
+
+---
+
+## 2. Role-Based Personas & Navigation
+
+Fluxa adapts its navigation menu and permitted ticket transitions to the signed-in user's permissions. In demo mode (`DEMO=1`), use the **Persona** selector in the top-right header to switch roles; in production mode (`DEMO=0`), sign in with your email and password:
 
 | Persona | Role | Visible Pages | Typical Responsibilities |
 | --- | --- | --- | --- |
-| **Alice (Admin)** | `admin` | `Releases`, `Statistics`, `Service Catalog`, `Workflows`, `Audit & RBAC` | Configure workflows, conflict rules, and RBAC roles; full operational access |
+| **Alice (Admin)** | `admin` | `Releases`, `Statistics`, `Service Catalog`, `Workflows`, `Audit & RBAC` | Configure workflows, conflict rules, CI tokens, and RBAC roles; full operational access |
 | **Bob (Tech Leader)** | `tech_leader` | `Releases`, `Statistics`, `Service Catalog` | Maintain systems and services, approve production rollouts, and execute rollbacks |
 | **Dana (QA)** | `qa` | `Releases` | Verify staging deployments and approve/reject `QA Review` gates (cannot create releases) |
 | **Carol (Developer)** | `developer` | `Releases` *(sidebar hidden automatically)* | Open release tickets, deploy to staging, and terminate own tickets if needed |
@@ -24,7 +43,7 @@ Fluxa adapts its navigation menu and permitted ticket transitions to the signed-
 
 ---
 
-## 2. Multi-Condition Filtering & CSV Export
+## 3. Multi-Condition Filtering & CSV Export
 
 When investigating an incident or auditing historical rollouts, click **Filter** in the Releases toolbar to open the multi-condition filter dialog:
 
@@ -40,7 +59,7 @@ When investigating an incident or auditing historical rollouts, click **Filter**
 
 ---
 
-## 3. Creating a Release
+## 4. Creating a Release
 
 Click **`+ Create Release`** from the Releases toolbar to open the creation page, then select a workflow:
 
@@ -63,7 +82,7 @@ Click **`+ Create Release`** from the Releases toolbar to open the creation page
 
 ---
 
-## 4. Ticket Transitions, Conflict Checks & Traceability
+## 5. Ticket Transitions, Conflict Checks & Traceability
 
 Click any row in the Releases list to open its **Release Detail** page:
 
@@ -79,7 +98,7 @@ Click any row in the Releases list to open its **Release Detail** page:
 
 ---
 
-## 5. Release Statistics
+## 6. Release Statistics
 
 Users with `admin` or `tech_leader` access can open **Statistics** to track delivery health:
 
@@ -90,19 +109,20 @@ Users with `admin` or `tech_leader` access can open **Statistics** to track deli
 
 ---
 
-## 6. Service Catalog
+## 7. Service Catalog
 
-Available to `admin` and `tech_leader`, **Service Catalog** separates infrastructure metadata into three sub-tabs with modal-based creation forms:
+Available to `admin` and `tech_leader`, **Service Catalog** separates infrastructure metadata into four sub-tabs with full CRUD modals:
 
-- **Systems**: Search systems by code, name, description, or owner; click **`+ Add System`** to create a project in a modal, or click a system's **`N services`** button to jump straight to its services.
-- **Services & Git Repositories**: Filter by system dropdown or search by service/repository keyword, inspect live active versions per environment, click **List Tags** to view Git tags in a modal, or click **`+ Add Service`**.
-- **Environments**: Register Kubernetes (`k8s`) and Virtual Machine (`vm`) targets and approval policies via **`+ Add Environment`**.
+- **Systems**: Search systems by code, name, description, or owner; click **`+ Add System`** to create a project and link it to a Notify Group, or click a system's **`N services`** button to jump straight to its services.
+- **Services & Git Repositories**: Filter by system dropdown or search by service/repository keyword, inspect live active versions per environment, click **Tags** to add/delete version tags manually (and copy the ready-to-use CI `curl` snippet), or click **`+ Add Service`**.
+- **Environments**: Register Kubernetes (`k8s`) and Virtual Machine (`vm`) environment keys and names via **`+ Add Environment`** for passing to external CD platforms (such as Jenkins or ArgoCD).
+- **Notify Groups**: Manage notification groups across 10 channels (`slack`, `lark`, `dingtalk`, `wecom`, `teams`, `discord`, `telegram`, `webhook`, `email`, `pagerduty`) with **Test Notification** verification.
 
 ![Service Catalog — Services & Git Repositories](./assets/screenshots/service-catalog.png)
 
 ---
 
-## 7. Customizing Workflows (Admin)
+## 8. Customizing Workflows (Admin)
 
 Administrators can tailor release pipelines under **Workflows**:
 
@@ -116,11 +136,11 @@ Administrators can tailor release pipelines under **Workflows**:
 
 ---
 
-## 8. RBAC Roles & Permissions (Admin)
+## 9. RBAC Roles, Permissions & CI API Tokens (Admin)
 
-Under **Audit & RBAC**, administrators manage global and system-scoped roles:
+Under **Audit & RBAC**, administrators manage access control and CI automation tokens:
 
-- Click **`+ Create Role`** to open a modal and define a role's **Name**, **Scope** (`system` or `global`), **Description**, and comma-separated **Permissions** (such as `release:create, release:qa_approve, service:deploy`).
-- Click **Edit** on any role to update its permissions, or **Delete** custom roles that are no longer assigned to system members (built-in roles are protected from deletion).
+- **RBAC Roles & Permissions**: Click **`+ Create Role`** to open a modal and define a role's **Name**, **Scope** (`system` or `global`), **Description**, and comma-separated **Permissions** (such as `release:create, release:qa_approve, service:deploy`). Edit or delete custom roles anytime (built-in roles are protected from deletion).
+- **CI API Tokens**: Generate dedicated `flx_ci_...` tokens (displayed once upon creation) for GitLab CI, GitHub Actions, or Jenkins to report new service tags automatically via `POST /api/services/:slug/tags` with the `X-Fluxa-CI-Token` header, and revoke tokens at any time.
 
 ![RBAC Roles & Permissions](./assets/screenshots/rbac-roles.png)

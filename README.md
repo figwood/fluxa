@@ -30,6 +30,8 @@ For a complete feature walkthrough with annotated screenshots—covering persona
 - **Jira-Style Ticket Operations & Traceability**: Permission-filtered **Operations** status dropdown, reporter-triggered `terminated` state from any stage, `retry_staging` support, per-deployment execution timestamps & durations, and a complete ticket **Activity Log**.
 - **Multi-Condition Filtering & CSV Export**: Combine multiple filter criteria (keyword, status, system, service, workflow, environment, reporter, assignee, and preset or custom time ranges) to accurately locate specific release records and export results to **CSV**.
 - **Scoped RBAC Governance & Secret Encryption**: Built-in and custom roles managed via modal CRUD with wildcard and resource-scoped permissions (`*`, `system:*`, `service:deploy`, `release:qa_approve`, etc.), plus Web Crypto AES-GCM encryption for secret environment variables.
+- **Guided First-Run Setup (`DEMO=0`)**: Launch with `DEMO=0` for a clean database and a step-by-step **Initial Setup Wizard** (admin account with password, team members, environments, notify groups, systems, and services) that runs once and persists a completion flag in the database.
+- **Service Tags & CI Token Reporting**: Persist service tags directly in Fluxa with manual CRUD in **Service Catalog → Services → Tags** and dedicated `X-Fluxa-CI-Token` API keys (managed in **Audit & RBAC → CI API Tokens**) for pushing new tags from GitLab CI, GitHub Actions, or Jenkins.
 - **Multi-Database Support**: Supports **SQLite**, **PostgreSQL**, and **MySQL** (as well as local JSON file persistence) through `DB_DRIVER` / `DATABASE_URL`, with dedicated Docker Compose configurations for each database.
 
 ---
@@ -109,12 +111,18 @@ In the Node.js runtime, Fluxa selects its persistence driver automatically from 
 | Variable | Description | Default |
 | --- | --- | --- |
 | `PORT` | HTTP listen port | `3000` |
+| `DEMO` | `1` to seed demo accounts/data and persona switcher; `0` for a clean database with the first-run **Initial Setup Wizard** and email/password login | `1` |
 | `DB_DRIVER` | `sqlite`, `postgres`, `mysql`, or `file` (auto-detected from `DATABASE_URL` when omitted) | `sqlite` |
 | `DATABASE_URL` | Connection URL for PostgreSQL (`postgresql://...`), MySQL (`mysql://...`), or SQLite (`sqlite://...`) | — |
 | `DATABASE_PATH` | SQLite database file path when `DB_DRIVER=sqlite` | `/data/fluxa.db` |
 | `DATA_DIR` / `FLUXA_DATA_FILE` | Directory / JSON file path when `DB_DRIVER=file` | `/data` / `/data/fluxa-store.json` |
 | `JWT_SECRET` | Secret key used to sign authentication tokens | — |
 | `ENCRYPTION_KEY` | 32-byte Base64 key (or passphrase derived via SHA-256) for secret encryption | — |
+
+#### Demo Mode vs. Initial Setup Wizard (`DEMO`)
+
+- **`DEMO=1` (default)**: Loads sample users, systems, services, workflows, and releases for quick evaluation.
+- **`DEMO=0`**: Starts with a clean database (built-in roles and default workflows only) and launches the **Initial Setup Wizard** (Admin with password → Members → Environments → Notify Groups → Systems → Services → Finish). After completion, Fluxa saves a `setupCompleted` marker in the database so future restarts go directly to the login screen. Remember to add version tags under **Service Catalog → Services → Tags** or push them from CI using an `X-Fluxa-CI-Token` before creating releases.
 
 ### 6. Deployment with Docker Compose
 

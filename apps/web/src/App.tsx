@@ -2,6 +2,7 @@ import { useCallback, useEffect, useState } from 'react';
 import { apiRequest, getStoredToken, setStoredToken } from './api';
 import { parseRoute, pushRoute, type AppRoute } from './router';
 import { WorkflowEditor, type WorkflowData } from './WorkflowEditor';
+import { ServiceVersionCascader } from './Cascader';
 
 type TabKey = 'statistics' | 'catalog' | 'releases' | 'config' | 'workflows' | 'governance';
 
@@ -193,6 +194,7 @@ export function App() {
     { serviceId: '', targetVersion: '' },
   ]);
   const [tagsByService, setTagsByService] = useState<Record<string, Array<{ name: string; commitSha: string }>>>({});
+  const [loadingTagSvcId, setLoadingTagSvcId] = useState<string | null>(null);
   const [releaseView, setReleaseView] = useState<'list' | 'create' | 'detail'>(
     initialRoute.page === 'release-new' ? 'create' : initialRoute.page === 'release-detail' ? 'detail' : 'list',
   );
@@ -409,17 +411,23 @@ export function App() {
     }
   }
 
-  async function ensureServiceTags(serviceId: string) {
-    if (!serviceId || tagsByService[serviceId]) return;
-    const svc = services.find((s) => s.id === serviceId);
-    if (!svc) return;
-    try {
-      const data = await apiRequest<{ tags: Array<{ name: string; commitSha: string }> }>(`/api/services/${svc.slug}/tags`);
-      setTagsByService((prev) => ({ ...prev, [serviceId]: data.tags }));
-    } catch {
-      setTagsByService((prev) => ({ ...prev, [serviceId]: [] }));
-    }
-  }
+  const ensureServiceTags = useCallback(
+    async (serviceId: string) => {
+      if (!serviceId || tagsByService[serviceId]) return;
+      const svc = services.find((s) => s.id === serviceId);
+      if (!svc) return;
+      setLoadingTagSvcId(serviceId);
+      try {
+        const data = await apiRequest<{ tags: Array<{ name: string; commitSha: string }> }>(`/api/services/${svc.slug}/tags`);
+        setTagsByService((prev) => ({ ...prev, [serviceId]: data.tags }));
+      } catch {
+        setTagsByService((prev) => ({ ...prev, [serviceId]: [] }));
+      } finally {
+        setLoadingTagSvcId((cur) => (cur === serviceId ? null : cur));
+      }
+    },
+    [services, tagsByService],
+  );
 
   async function handleCreateRelease(e: React.FormEvent) {
     e.preventDefault();
@@ -1023,12 +1031,12 @@ export function App() {
                       <h2 className="card-title">Create Release</h2>
                     </div>
                   </div>
-                  <form onSubmit={handleCreateRelease} style={{ maxWidth: 820 }}>
+                  <form onSubmit={handleCreateRelease} style={{ width: '100%' }}>
                     <div className="field">
                       <label>Title</label>
                       <input
                         className="input"
-                        placeholder="请输入发布标题"
+                        placeholder="Enter release title"
                         value={newRel.title}
                         onChange={(e) => setNewRel({ ...newRel, title: e.target.value })}
                         required
@@ -1055,62 +1063,32 @@ export function App() {
                     </div>
 
                     <div className="field" style={{ marginTop: 16 }}>
-                      <label>Services &amp; Versions（最多 6 个）</label>
+                      <label>Services &amp; Versions (up to 6)</label>
                       <div className="cascader-grid">
-                        {serviceSlots.map((slot, idx) => {
-                          const tags = slot.serviceId ? (tagsByService[slot.serviceId] ?? []) : [];
-                          return (
-                            <div className="cascader-row" key={idx}>
-                              <span className="cascader-index">#{idx + 1}</span>
-                              <select
-                                className="select"
-                                value={slot.serviceId}
-                                onChange={(e) => {
-                                  const svcId = e.target.value;
-                                  setServiceSlots((prev) =>
-                                    prev.map((item, i) => (i === idx ? { serviceId: svcId, targetVersion: '' } : item)),
-                                  );
-                                  if (svcId) ensureServiceTags(svcId);
-                                }}
-                              >
-                                <option value="">-- Select service --</option>
-                                {systemServices.map((svc) => (
-                                  <option key={svc.id} value={svc.id}>
-                                    {svc.name} ({svc.slug})
-                                  </option>
-                                ))}
-                              </select>
-                              <span className="cascader-sep">/</span>
-                              <select
-                                className="select mono"
-                                value={slot.targetVersion}
-                                disabled={!slot.serviceId}
-                                onChange={(e) => {
-                                  const ver = e.target.value;
-                                  setServiceSlots((prev) =>
-                                    prev.map((item, i) => (i === idx ? { ...item, targetVersion: ver } : item)),
-                                  );
-                                }}
-                              >
-                                <option value="">{slot.serviceId ? '-- Select version --' : 'Select service first'}</option>
-                                {tags.map((t) => (
-                                  <option key={t.name} value={t.name}>
-                                    {t.name} ({t.commitSha})
-                                  </option>
-                                ))}
-                              </select>
-                            </div>
-                          );
-                        })}
+                        {serviceSlots.map((slot, idx) => (
+                          <ServiceVersionCascader
+                            key={idx}
+                            index={idx}
+                            services={systemServices}
+                            serviceId={slot.serviceId}
+                            targetVersion={slot.targetVersion}
+                            tagsByService={tagsByService}
+                            loadingServiceId={loadingTagSvcId}
+                            onLoadTags={ensureServiceTags}
+                            onChange={(val) =>
+                              setServiceSlots((prev) => prev.map((item, i) => (i === idx ? val : item)))
+                            }
+                          />
+                        ))}
                       </div>
                     </div>
 
                     <div className="field" style={{ marginTop: 16 }}>
-                      <label>变更详情</label>
+                      <label>Change Details</label>
                       <textarea
                         className="textarea"
-                        style={{ fontFamily: 'inherit', minHeight: 120 }}
-                        placeholder="请填写变更内容、影响范围、验证步骤及回滚方案"
+                        style={{ fontFamily: 'inherit', minHeight: 130 }}
+                        placeholder="Describe changes, impact scope, verification steps, and rollback plan"
                         value={newRel.description}
                         onChange={(e) => setNewRel({ ...newRel, description: e.target.value })}
                       />

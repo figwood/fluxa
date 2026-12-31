@@ -886,7 +886,7 @@ export function App() {
 
   const ensureServiceTags = useCallback(
     async (serviceId: string) => {
-      if (!serviceId || tagsByService[serviceId]) return;
+      if (!serviceId) return;
       const svc = services.find((s) => s.id === serviceId);
       if (!svc) return;
       setLoadingTagSvcId(serviceId);
@@ -899,8 +899,26 @@ export function App() {
         setLoadingTagSvcId((cur) => (cur === serviceId ? null : cur));
       }
     },
-    [services, tagsByService],
+    [services],
   );
+
+  // In non-demo (clean DB) instances, "sys-payments" does not exist. Keep default
+  // systemId/workflowId synced to the first available record so Services & Versions
+  // immediately displays services belonging to the selected system.
+  useEffect(() => {
+    if (systems.length > 0 && !systems.some((s) => s.id === newRel.systemId)) {
+      setNewRel((prev) => ({ ...prev, systemId: systems[0]!.id }));
+    }
+    if (systems.length > 0 && !systems.some((s) => s.id === newSvc.systemId)) {
+      setNewSvc((prev) => ({ ...prev, systemId: systems[0]!.id }));
+    }
+  }, [systems, newRel.systemId, newSvc.systemId]);
+
+  useEffect(() => {
+    if (workflows.length > 0 && !workflows.some((w) => w.id === newRel.workflowId)) {
+      setNewRel((prev) => ({ ...prev, workflowId: workflows[0]!.id }));
+    }
+  }, [workflows, newRel.workflowId]);
 
   function validateCreateReleaseForm(selectedServices: Array<{ serviceId: string; targetVersion: string }>): string[] {
     const errors: string[] = [];
@@ -1209,15 +1227,16 @@ export function App() {
             setCurrentUser({ ...user, authSource: 'local' } as DemoUser);
             setSetupStatus((prev) => (prev ? { ...prev, needsAdmin: false } : prev));
           }}
-          onComplete={async (goToCreateRelease) => {
+          onComplete={async (goToCatalog) => {
             setSetupStatus((prev) => (prev ? { ...prev, setupCompleted: true, needsAdmin: false } : prev));
             await refreshAll();
-            if (goToCreateRelease) {
-              navigate({ page: 'release-new' });
+            if (goToCatalog) {
+              navigate({ page: 'catalog' });
+              notify('Setup completed! Add service tags or configure CI tokens before creating your first release.');
             } else {
               navigate({ page: 'releases' });
+              notify('Setup completed!');
             }
-            notify('Setup completed! Ready to release.');
           }}
         />
         {toast && <div className={`toast ${toast.error ? 'error' : ''}`}>{toast.msg}</div>}

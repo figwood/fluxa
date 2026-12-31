@@ -930,7 +930,7 @@ export function SetupWizard({ needsAdmin, onNotify, onComplete, onAdminCreated, 
                   Go to Releases
                 </button>
                 <button type="button" className="btn btn-primary" disabled={busy} onClick={() => handleFinish(true)}>
-                  {busy ? 'Finalizing...' : 'Finish & Create First Release →'}
+                  {busy ? 'Finalizing...' : 'Finish & Go to Service Catalog →'}
                 </button>
               </div>
             </div>

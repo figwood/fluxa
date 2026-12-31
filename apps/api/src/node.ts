@@ -4,16 +4,22 @@ import { existsSync } from 'node:fs';
 import { resolve } from 'node:path';
 import { createApp } from './index';
 import { createFilePersistence } from './node-persistence';
-import { createMysqlPersistence, createPostgresPersistence } from './sql-persistence';
+import { createMysqlPersistence, createPostgresPersistence, createSqlitePersistence } from './sql-persistence';
 import type { PersistenceHook } from './store';
 
 const port = Number(process.env.PORT ?? 3000);
 const staticDir = resolve(process.env.STATIC_DIR ?? '../web/dist');
-const dataFile = process.env.FLUXA_DATA_FILE ?? resolve(process.env.DATA_DIR ?? './data', 'fluxa-store.json');
+const dataDir = process.env.DATA_DIR ?? './data';
+const dataFile = process.env.FLUXA_DATA_FILE ?? resolve(dataDir, 'fluxa-store.json');
+const databasePath = process.env.DATABASE_PATH ?? resolve(dataDir, 'fluxa.db');
 const databaseUrl = (process.env.DATABASE_URL ?? '').trim();
 const explicitDriver = (process.env.DB_DRIVER ?? '').trim().toLowerCase();
 
-function resolvePersistence(): { driver: 'file' | 'postgres' | 'mysql'; persistence: PersistenceHook } {
+function resolvePersistence(): {
+  driver: 'sqlite' | 'postgres' | 'mysql' | 'file';
+  persistence: PersistenceHook;
+  meta: Record<string, string>;
+} {
   const isPostgres =
     explicitDriver === 'postgres' ||
     explicitDriver === 'postgresql' ||
@@ -23,7 +29,7 @@ function resolvePersistence(): { driver: 'file' | 'postgres' | 'mysql'; persiste
     if (!databaseUrl) {
       throw new Error('DATABASE_URL is required when DB_DRIVER=postgres');
     }
-    return { driver: 'postgres', persistence: createPostgresPersistence(databaseUrl) };
+    return { driver: 'postgres', persistence: createPostgresPersistence(databaseUrl), meta: {} };
   }
 
   const isMysql = explicitDriver === 'mysql' || databaseUrl.startsWith('mysql://');
@@ -31,13 +37,23 @@ function resolvePersistence(): { driver: 'file' | 'postgres' | 'mysql'; persiste
     if (!databaseUrl) {
       throw new Error('DATABASE_URL is required when DB_DRIVER=mysql');
     }
-    return { driver: 'mysql', persistence: createMysqlPersistence(databaseUrl) };
+    return { driver: 'mysql', persistence: createMysqlPersistence(databaseUrl), meta: {} };
   }
 
-  return { driver: 'file', persistence: createFilePersistence(dataFile) };
+  if (explicitDriver === 'file') {
+    return { driver: 'file', persistence: createFilePersistence(dataFile), meta: { dataFile } };
+  }
+
+  const sqliteTarget =
+    databaseUrl.startsWith('sqlite://') || databaseUrl.startsWith('file:') ? databaseUrl : databasePath;
+  return {
+    driver: 'sqlite',
+    persistence: createSqlitePersistence(sqliteTarget),
+    meta: { databasePath: sqliteTarget },
+  };
 }
 
-const { driver: storageDriver, persistence } = resolvePersistence();
+const { driver: storageDriver, persistence, meta } = resolvePersistence();
 
 const app = createApp({
   persistence,
@@ -62,7 +78,7 @@ serve(
         runtime: 'node',
         port: info.port,
         storageDriver,
-        ...(storageDriver === 'file' ? { dataFile } : {}),
+        ...meta,
         staticDir: existsSync(staticDir) ? staticDir : null,
       }),
     );

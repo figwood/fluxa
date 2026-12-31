@@ -1,8 +1,61 @@
+import { mkdirSync } from 'node:fs';
+import { dirname, resolve } from 'node:path';
 import pg from 'pg';
 import mysql from 'mysql2/promise';
 import type { FluxaDatabaseState, PersistenceHook } from './store';
 
 const STATE_KEY = 'main';
+
+export function createSqlitePersistence(dbPath?: string): PersistenceHook {
+  const rawPath = (dbPath ?? process.env.DATABASE_PATH ?? './data/fluxa.db')
+    .replace(/^sqlite:\/\//, '')
+    .replace(/^file:/, '');
+  const targetPath = resolve(rawPath);
+  mkdirSync(dirname(targetPath), { recursive: true });
+
+  let stmtsPromise: Promise<{
+    selectStmt: { get: (key: string) => unknown };
+    upsertStmt: { run: (key: string, content: string, updatedAt: number) => unknown };
+  }> | null = null;
+
+  function getStatements() {
+    if (!stmtsPromise) {
+      stmtsPromise = import('node:sqlite').then(({ DatabaseSync }) => {
+        const db = new DatabaseSync(targetPath);
+        db.exec(
+          `CREATE TABLE IF NOT EXISTS fluxa_app_state (
+            key TEXT PRIMARY KEY,
+            content TEXT NOT NULL,
+            updated_at INTEGER NOT NULL
+          )`,
+        );
+        return {
+          selectStmt: db.prepare('SELECT content FROM fluxa_app_state WHERE key = ?'),
+          upsertStmt: db.prepare(
+            `INSERT INTO fluxa_app_state (key, content, updated_at)
+             VALUES (?, ?, ?)
+             ON CONFLICT(key) DO UPDATE
+             SET content = excluded.content, updated_at = excluded.updated_at`,
+          ),
+        };
+      });
+    }
+    return stmtsPromise;
+  }
+
+  return {
+    async load() {
+      const { selectStmt } = await getStatements();
+      const row = selectStmt.get(STATE_KEY) as { content?: string } | undefined;
+      if (!row?.content) return null;
+      return JSON.parse(row.content) as FluxaDatabaseState;
+    },
+    async save(state) {
+      const { upsertStmt } = await getStatements();
+      upsertStmt.run(STATE_KEY, JSON.stringify(state), Date.now());
+    },
+  };
+}
 
 export function createPostgresPersistence(connectionString: string): PersistenceHook {
   const pool = new pg.Pool({ connectionString });

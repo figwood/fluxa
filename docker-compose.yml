@@ -9,9 +9,10 @@ services:
       NODE_ENV: production
       PORT: 3000
       STATIC_DIR: /app/public
+      DB_DRIVER: ${DB_DRIVER:-sqlite}
       DATA_DIR: /data
-      FLUXA_DATA_FILE: /data/fluxa-store.json
       DATABASE_PATH: /data/fluxa.db
+      FLUXA_DATA_FILE: /data/fluxa-store.json
       ARTIFACTS_DIR: /data/artifacts
       JWT_SECRET: ${JWT_SECRET:-change-me-in-production}
       ENCRYPTION_KEY: ${ENCRYPTION_KEY:-Zmx1eGEtZGV2LWVuY3J5cHRpb24ta2V5LTMydi0xMjM=}

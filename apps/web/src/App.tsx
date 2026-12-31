@@ -2243,22 +2243,24 @@ export function App() {
                         Filter{activeFilterChips.length > 0 ? ` (${activeFilterChips.length})` : ''}
                       </button>
                       {activeFilterChips.length > 0 && (
-                        <button
-                          type="button"
-                          className="btn btn-sm"
-                          onClick={() => setReleaseFilters(EMPTY_RELEASE_FILTER)}
-                        >
-                          Clear Filters
-                        </button>
+                        <>
+                          <button
+                            type="button"
+                            className="btn btn-sm"
+                            onClick={() => setReleaseFilters(EMPTY_RELEASE_FILTER)}
+                          >
+                            Clear Filters
+                          </button>
+                          <button
+                            type="button"
+                            className="btn btn-sm"
+                            disabled={filteredReleases.length === 0}
+                            onClick={exportFilteredToCsv}
+                          >
+                            Export CSV
+                          </button>
+                        </>
                       )}
-                      <button
-                        type="button"
-                        className="btn btn-sm"
-                        disabled={filteredReleases.length === 0}
-                        onClick={exportFilteredToCsv}
-                      >
-                        Export CSV
-                      </button>
                       <button
                         type="button"
                         className="btn btn-primary"
@@ -2482,27 +2484,6 @@ export function App() {
                         </select>
                       </div>
                       <div className="field">
-                        <label>Time Range</label>
-                        <select
-                          className="select"
-                          value={releaseFilterDraft.timeRange}
-                          onChange={(e) =>
-                            setReleaseFilterDraft({
-                              ...releaseFilterDraft,
-                              timeRange: e.target.value as ReleaseFilterCriteria['timeRange'],
-                            })
-                          }
-                        >
-                          <option value="all">Any Time</option>
-                          <option value="1h">Last 1 hour</option>
-                          <option value="6h">Last 6 hours</option>
-                          <option value="24h">Last 24 hours</option>
-                          <option value="7d">Last 7 days</option>
-                          <option value="30d">Last 30 days</option>
-                          <option value="custom">Custom range</option>
-                        </select>
-                      </div>
-                      <div className="field">
                         <label>Reporter</label>
                         <input
                           className="input"
@@ -2519,6 +2500,28 @@ export function App() {
                           value={releaseFilterDraft.assignee}
                           onChange={(e) => setReleaseFilterDraft({ ...releaseFilterDraft, assignee: e.target.value })}
                         />
+                      </div>
+                      <div className="field" style={{ gridColumn: '1 / -1' }}>
+                        <label>Time Range</label>
+                        <select
+                          className="select"
+                          style={{ width: '100%' }}
+                          value={releaseFilterDraft.timeRange}
+                          onChange={(e) =>
+                            setReleaseFilterDraft({
+                              ...releaseFilterDraft,
+                              timeRange: e.target.value as ReleaseFilterCriteria['timeRange'],
+                            })
+                          }
+                        >
+                          <option value="all">Any Time</option>
+                          <option value="1h">Last 1 hour</option>
+                          <option value="6h">Last 6 hours</option>
+                          <option value="24h">Last 24 hours</option>
+                          <option value="7d">Last 7 days</option>
+                          <option value="30d">Last 30 days</option>
+                          <option value="custom">Custom range</option>
+                        </select>
                       </div>
                       {releaseFilterDraft.timeRange === 'custom' && (
                         <>

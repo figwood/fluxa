@@ -470,6 +470,21 @@ export function App() {
       notify('Please select at least one service and version', true);
       return;
     }
+    const seen = new Set<string>();
+    const duplicateSlugs: string[] = [];
+    for (const slot of selectedServices) {
+      if (seen.has(slot.serviceId)) {
+        const svc = services.find((s) => s.id === slot.serviceId);
+        const slug = svc?.slug ?? slot.serviceId;
+        if (!duplicateSlugs.includes(slug)) duplicateSlugs.push(slug);
+      } else {
+        seen.add(slot.serviceId);
+      }
+    }
+    if (duplicateSlugs.length > 0) {
+      notify(`Validation failed: duplicate service(s) selected (${duplicateSlugs.join(', ')})`, true);
+      return;
+    }
     try {
       const created = await apiRequest<ReleaseItem>('/api/releases', {
         method: 'POST',
@@ -504,23 +519,6 @@ export function App() {
       notify(`Executed transition: ${transitionKey}`);
     } catch (err) {
       notify(err instanceof Error ? err.message : 'Transition denied', true);
-    }
-  }
-
-  async function handleRunConflictCheck(releaseId: string) {
-    try {
-      const res = await apiRequest<{ passed: boolean; issues: Array<{ message: string }> }>(
-        `/api/releases/${releaseId}/conflict-check`,
-        { method: 'POST' },
-      );
-      await refreshAll();
-      if (res.passed) {
-        notify('Conflict check passed');
-      } else {
-        notify(`Conflict check found ${res.issues.length} issue(s)`, true);
-      }
-    } catch (err) {
-      notify(err instanceof Error ? err.message : 'Failed to run conflict check', true);
     }
   }
 
@@ -669,7 +667,6 @@ export function App() {
               onClick={() => navigate(item.route)}
             >
               <span>{item.label}</span>
-              {item.count !== undefined && <span className="muted" style={{ color: 'inherit', opacity: 0.75 }}>{item.count}</span>}
             </button>
           ))}
         </nav>
@@ -1148,6 +1145,25 @@ export function App() {
                           />
                         ))}
                       </div>
+                      {(() => {
+                        const seen = new Set<string>();
+                        const dups: string[] = [];
+                        for (const slot of serviceSlots) {
+                          if (!slot.serviceId) continue;
+                          if (seen.has(slot.serviceId)) {
+                            const slug = services.find((s) => s.id === slot.serviceId)?.slug ?? slot.serviceId;
+                            if (!dups.includes(slug)) dups.push(slug);
+                          } else {
+                            seen.add(slot.serviceId);
+                          }
+                        }
+                        if (dups.length === 0) return null;
+                        return (
+                          <div style={{ marginTop: 8, color: 'var(--danger)', fontSize: 13, fontWeight: 500 }}>
+                            Duplicate service(s) detected: {dups.join(', ')}. Each service can only be included once per release.
+                          </div>
+                        );
+                      })()}
                     </div>
 
                     <div className="field" style={{ marginTop: 16 }}>
@@ -1479,19 +1495,6 @@ export function App() {
                                     ? `Conflict Check Warnings (${selectedRelease.conflictCheck.issues.length})`
                                     : 'Conflict Check: Passed'}
                               </strong>
-                              <button
-                                type="button"
-                                className="btn btn-sm"
-                                onClick={() => {
-                                  if (selectedRelease.statusKey === 'conflict') {
-                                    handleTransition(selectedRelease.id, 'recheck_conflict');
-                                  } else {
-                                    handleRunConflictCheck(selectedRelease.id);
-                                  }
-                                }}
-                              >
-                                Re-check
-                              </button>
                             </div>
                             {hasConflict && (
                               <ul style={{ margin: 0, paddingLeft: 16, color: '#7f1d1d', lineHeight: 1.5 }}>

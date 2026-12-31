@@ -2,7 +2,12 @@
 
 > An Internal Developer Platform (IDP) for self-service releases, visual workflow governance, and environment configuration management.
 
-Fluxa is a full-stack TypeScript IDP that combines release orchestration, visual approval pipelines, environment variable releases, automated conflict detection, and scoped RBAC in a single lightweight application. It supports multiple persistence backends including **PostgreSQL**, **MySQL**, local file storage, and Cloudflare D1.
+Fluxa is a full-stack TypeScript IDP that combines release orchestration, visual approval pipelines, environment variable releases, conflict detection, and scoped RBAC in a single lightweight application. It supports multiple persistence backends including **PostgreSQL**, **MySQL**, local file storage, and Cloudflare D1.
+
+## Live Demo
+
+- **URL**: https://fluxa.fogsea.top
+- **Overview**: A hosted preview instance running on Cloudflare Workers (with D1 for persistence). Use the `Persona` selector in the top-right corner to switch between demo roles (`admin`, `tech_leader`, `qa`, and regular user) and explore the full release lifecycle.
 
 ## Architecture Overview
 
@@ -21,16 +26,16 @@ fluxa/
 
 1. **Flexible Storage & Deployment**: Supports **PostgreSQL**, **MySQL**, local JSON file storage, and Cloudflare D1 out of the box via a minimal persistence interface (`DB_DRIVER` / `DATABASE_URL`), so you can run it against your existing database or standalone with minimal operational overhead.
 2. **Visual Top-Down Workflow Engine**: Jira-inspired top-down flowchart editor supporting node dragging, auto-layout, status/transition editing, guard rules (zero-`eval` JSON Rule DSL), status-level `onEnterActions`, transition-level `actions` (`deploy`, `rollback`, `notify`, `assign`), and configurable conflict-check rules.
-3. **Dual Release Workflows**:
+3. **Extensible Release Workflows**: Workflows are fully configurable rather than hardcoded—teams can define custom release pipelines, statuses, approval gates, and actions to fit their own delivery processes. Built-in templates include:
    - **Golden Path Release (`wf-golden-path`)**: Multi-service version releases following `draft → conflict_check → staging_deploying → qa_review → pending_approval → prod_deploying → released`, with automatic advancement after staging and production deployments.
    - **Environment Variables Release (`wf-env-vars`)**: Single-service environment variable releases with Staging/Production CRUD editing, validation, and synchronized service version deployment.
-4. **Automated Pre-Staging Conflict Detection**: Entering `conflict_check` executes configurable rules across workflows (duplicate services, version downgrade protection, and earlier pending release blocking). Passing checks auto-advance to `staging_deploying`; failures route to `conflict` with details displayed in the release ticket.
+4. **Conflict Detection**: Checks for conflicts before release so issues can be caught and resolved before deployment proceeds.
 5. **Jira-Style Ticket Operations & Full Traceability**:
    - Permission-filtered `Operations` status dropdown on the Release Detail panel executes transitions immediately upon selection.
    - Built-in `terminated` status lets the reporter manually abort a release from any state across all workflows.
    - Built-in `retry_staging` transition allows retrying staging deployment from `qa_review` or `failed`.
    - `Deployment Runs` displays `Executed At` and `Duration` with simulated deployment latency, paired with a complete per-release `Activity Log`.
-6. **Shareable URL Routing, Filtering & CSV Export**: Next.js-inspired URL routing gives every view and release ticket its own shareable URL. The Releases list includes a multi-condition `Filter` modal (including custom time ranges), active filter chips, and filtered **CSV export**.
+6. **Multi-Condition Filtering & CSV Export**: Supports combining multiple filter conditions (status, environment, workflow, reporter, assignee, custom time range, etc.) to accurately locate specific release records, and export the filtered results to **CSV**.
 7. **Scoped RBAC Governance & Encryption**: Built-in `admin`, `tech_leader`, and `qa` roles plus modal-based CRUD for custom roles using wildcard/resource-scoped permissions (`*`, `system:*`, `service:deploy`, etc.). Sensitive environment variables are encrypted with Web Crypto AES-GCM.
 
 ## Usage Guide
@@ -163,6 +168,6 @@ DB_DRIVER=postgres DATABASE_URL=postgresql://fluxa:fluxa@localhost:5432/fluxa ST
 DB_DRIVER=mysql DATABASE_URL=mysql://fluxa:fluxa@localhost:3306/fluxa STATIC_DIR=./apps/web/dist node apps/api/dist/node.js
 ```
 
-#### Live Demo (Cloudflare Workers)
+#### Live Demo Hosting (Cloudflare Workers)
 
-The hosted demo site is additionally deployed on Cloudflare Workers (with D1 for persistence) for convenient online previewing.
+The preview site at https://fluxa.fogsea.top is deployed on Cloudflare Workers (with D1 for persistence) for convenient online previewing.

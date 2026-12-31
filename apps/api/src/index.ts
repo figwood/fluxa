@@ -22,6 +22,7 @@ import {
   updateEnvironmentSchema,
   updateIntegrationSchema,
   updateReleaseSchema,
+  updateRoleSchema,
   updateServiceSchema,
   updateSystemSchema,
   upsertEnvVarSchema,
@@ -718,6 +719,84 @@ export function createApp(options?: CreateAppOptions) {
     });
     await store.persist();
     return c.json(role, 201);
+  });
+
+  app.patch('/api/roles/:id', async (c) => {
+    const actor = requireActor(c);
+    if (!actor) return c.json({ error: 'Unauthorized' }, 401);
+    const store = c.get('store');
+    if (!store.getUserPermissions(actor.email).isSysAdmin) {
+      return c.json({ error: 'Forbidden: sys_admin required' }, 403);
+    }
+    const roleId = c.req.param('id');
+    const role = store.state.roles.find((r) => r.id === roleId);
+    if (!role) return c.json({ error: 'Role not found' }, 404);
+
+    const parsed = updateRoleSchema.safeParse(await c.req.json());
+    if (!parsed.success) return c.json({ error: 'Invalid payload', issues: parsed.error.issues }, 400);
+
+    const before = JSON.stringify(role);
+    if (parsed.data.name !== undefined) role.name = parsed.data.name;
+    if (parsed.data.scope !== undefined) role.scope = parsed.data.scope;
+    if (parsed.data.description !== undefined) role.description = parsed.data.description;
+    if (parsed.data.permissions !== undefined) {
+      const permissionIds: string[] = [];
+      for (const permStr of parsed.data.permissions) {
+        const trimmed = permStr.trim();
+        if (!trimmed) continue;
+        let existing = store.state.permissions.find((p) => p.permission === trimmed);
+        if (!existing) {
+          existing = { id: crypto.randomUUID(), name: trimmed, permission: trimmed, description: '' };
+          store.state.permissions.push(existing);
+        }
+        if (!permissionIds.includes(existing.id)) {
+          permissionIds.push(existing.id);
+        }
+      }
+      role.permissionIds = permissionIds;
+    }
+
+    store.recordAudit({
+      entityType: 'role',
+      entityId: role.id,
+      action: 'role:update',
+      actorEmail: actor.email,
+      beforeJson: before,
+      afterJson: JSON.stringify(role),
+    });
+    await store.persist();
+    return c.json(role);
+  });
+
+  app.delete('/api/roles/:id', async (c) => {
+    const actor = requireActor(c);
+    if (!actor) return c.json({ error: 'Unauthorized' }, 401);
+    const store = c.get('store');
+    if (!store.getUserPermissions(actor.email).isSysAdmin) {
+      return c.json({ error: 'Forbidden: sys_admin required' }, 403);
+    }
+    const roleId = c.req.param('id');
+    const idx = store.state.roles.findIndex((r) => r.id === roleId);
+    if (idx === -1) return c.json({ error: 'Role not found' }, 404);
+    const role = store.state.roles[idx]!;
+    if (role.isBuiltin) {
+      return c.json({ error: 'Cannot delete built-in role' }, 400);
+    }
+    const inUse = store.state.systemMembers.some((m) => m.roleId === roleId);
+    if (inUse) {
+      return c.json({ error: 'Role is currently assigned to one or more system members' }, 409);
+    }
+    store.state.roles.splice(idx, 1);
+    store.recordAudit({
+      entityType: 'role',
+      entityId: role.id,
+      action: 'role:delete',
+      actorEmail: actor.email,
+      beforeJson: JSON.stringify(role),
+      afterJson: null,
+    });
+    await store.persist();
+    return c.json({ ok: true, id: role.id });
   });
 
   // -------------------------------------------------------------------------

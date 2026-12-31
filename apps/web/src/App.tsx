@@ -190,6 +190,7 @@ interface RoleItem {
   scope: string;
   name: string;
   description: string;
+  isBuiltin?: boolean;
   permissions: Array<{ id: string; permission: string; name: string }>;
 }
 
@@ -258,6 +259,13 @@ export function App() {
   // Forms & interactive states
   const [statsRange, setStatsRange] = useState<'7d' | '30d'>('7d');
   const [selectedWorkflowId, setSelectedWorkflowId] = useState<string>('');
+  const [roleForm, setRoleForm] = useState({
+    id: '',
+    name: '',
+    scope: 'system' as 'global' | 'system',
+    description: '',
+    permissions: '',
+  });
   const [newSys, setNewSys] = useState({ code: '', name: '', description: '', ownerEmail: 'lead@fluxa.dev', envKeys: ['staging', 'prod'] as string[], notifyGroupId: '' });
   const [newEnv, setNewEnv] = useState({ key: '', name: '', runtimeType: 'k8s' as 'k8s' | 'vm', requiresApproval: false, runtimeConfigJson: '{}' });
   const [newSvc, setNewSvc] = useState({ systemId: 'sys-payments', slug: '', name: '', repoProvider: 'github', repoRef: '' });
@@ -378,6 +386,7 @@ export function App() {
     setServices(svc.services);
     setEnvVars(ev.envVars);
     setWorkflows(wf.workflows);
+    setSelectedWorkflowId((prev) => (prev && wf.workflows.some((w) => w.id === prev) ? prev : wf.workflows[0]?.id ?? ''));
     setReleases(rel.releases);
     setAuditLogs(aud.auditLogs);
     setRoles(rl.roles);
@@ -650,6 +659,76 @@ export function App() {
       }
     } catch (err) {
       notify(err instanceof Error ? err.message : 'Failed to load artifact', true);
+    }
+  }
+
+  async function handleSaveRole(e: React.FormEvent) {
+    e.preventDefault();
+    const name = roleForm.name.trim();
+    if (!name) {
+      notify('Role name is required', true);
+      return;
+    }
+    const permissions = roleForm.permissions
+      .split(',')
+      .map((p) => p.trim())
+      .filter(Boolean);
+    try {
+      if (roleForm.id) {
+        await apiRequest(`/api/roles/${roleForm.id}`, {
+          method: 'PATCH',
+          body: JSON.stringify({
+            name,
+            scope: roleForm.scope,
+            description: roleForm.description.trim(),
+            permissions,
+          }),
+        });
+        notify(`Role "${name}" updated`);
+      } else {
+        await apiRequest('/api/roles', {
+          method: 'POST',
+          body: JSON.stringify({
+            name,
+            scope: roleForm.scope,
+            description: roleForm.description.trim(),
+            permissions,
+          }),
+        });
+        notify(`Role "${name}" created`);
+      }
+      setRoleForm({ id: '', name: '', scope: 'system', description: '', permissions: '' });
+      await refreshAll();
+    } catch (err) {
+      notify(err instanceof Error ? err.message : 'Failed to save role', true);
+    }
+  }
+
+  function handleEditRole(role: RoleItem) {
+    setRoleForm({
+      id: role.id,
+      name: role.name,
+      scope: role.scope === 'global' ? 'global' : 'system',
+      description: role.description ?? '',
+      permissions: role.permissions.map((p) => p.permission).join(', '),
+    });
+  }
+
+  async function handleDeleteRole(role: RoleItem) {
+    if (role.isBuiltin) {
+      notify('Cannot delete built-in role', true);
+      return;
+    }
+    if (!window.confirm(`Delete role "${role.name}"?`)) return;
+    try {
+      await apiRequest(`/api/roles/${role.id}`, { method: 'DELETE' });
+      notify(`Role "${role.name}" deleted`);
+      if (roleForm.id === role.id) {
+        setRoleForm({ id: '', name: '', scope: 'system', description: '', permissions: '' });
+      }
+      await refreshAll();
+    } catch (err) {
+      notify(err instanceof Error ? err.message : 'Failed to delete role', true);
     }
   }
 
@@ -2625,6 +2704,79 @@ export function App() {
             <>
               <div className="card">
                 <div className="card-header">
+                  <h2 className="card-title">{roleForm.id ? 'Edit Role' : 'Create Role'}</h2>
+                  {roleForm.id && (
+                    <button
+                      type="button"
+                      className="btn btn-sm"
+                      onClick={() => setRoleForm({ id: '', name: '', scope: 'system', description: '', permissions: '' })}
+                    >
+                      Cancel Edit
+                    </button>
+                  )}
+                </div>
+                <form onSubmit={handleSaveRole}>
+                  <div className="form-grid" style={{ display: 'grid', gridTemplateColumns: 'repeat(2, minmax(0, 1fr))', gap: 12 }}>
+                    <div className="field">
+                      <label>Name</label>
+                      <input
+                        className="input"
+                        placeholder="e.g. release_manager"
+                        value={roleForm.name}
+                        onChange={(e) => setRoleForm({ ...roleForm, name: e.target.value })}
+                        required
+                      />
+                    </div>
+                    <div className="field">
+                      <label>Scope</label>
+                      <select
+                        className="select"
+                        style={{ width: '100%' }}
+                        value={roleForm.scope}
+                        onChange={(e) => setRoleForm({ ...roleForm, scope: e.target.value === 'global' ? 'global' : 'system' })}
+                      >
+                        <option value="system">system</option>
+                        <option value="global">global</option>
+                      </select>
+                    </div>
+                    <div className="field" style={{ gridColumn: '1 / -1' }}>
+                      <label>Description</label>
+                      <input
+                        className="input"
+                        placeholder="Brief description of this role's responsibilities"
+                        value={roleForm.description}
+                        onChange={(e) => setRoleForm({ ...roleForm, description: e.target.value })}
+                      />
+                    </div>
+                    <div className="field" style={{ gridColumn: '1 / -1' }}>
+                      <label>Permissions (comma-separated)</label>
+                      <input
+                        className="input mono"
+                        placeholder="e.g. release:create, release:qa_approve, service:deploy"
+                        value={roleForm.permissions}
+                        onChange={(e) => setRoleForm({ ...roleForm, permissions: e.target.value })}
+                      />
+                    </div>
+                  </div>
+                  <div className="row" style={{ marginTop: 12, justifyContent: 'flex-end', gap: 8 }}>
+                    {roleForm.id && (
+                      <button
+                        type="button"
+                        className="btn"
+                        onClick={() => setRoleForm({ id: '', name: '', scope: 'system', description: '', permissions: '' })}
+                      >
+                        Cancel
+                      </button>
+                    )}
+                    <button type="submit" className="btn btn-primary">
+                      {roleForm.id ? 'Save Changes' : 'Create Role'}
+                    </button>
+                  </div>
+                </form>
+              </div>
+
+              <div className="card">
+                <div className="card-header">
                   <h2 className="card-title">RBAC Roles &amp; Permissions</h2>
                 </div>
                 <div className="table-wrap">
@@ -2634,60 +2786,39 @@ export function App() {
                         <th>Role</th>
                         <th>Scope</th>
                         <th>Permissions</th>
+                        <th style={{ width: 150 }}>Actions</th>
                       </tr>
                     </thead>
                     <tbody>
                       {roles.map((r) => (
                         <tr key={r.id}>
-                          <td><strong>{r.name}</strong><div className="muted">{r.description}</div></td>
+                          <td>
+                            <strong>{r.name}</strong>
+                            {r.isBuiltin && <span className="badge" style={{ marginLeft: 8 }}>built-in</span>}
+                            <div className="muted">{r.description}</div>
+                          </td>
                           <td><span className="badge">{r.scope}</span></td>
                           <td>
                             <div className="row">
                               {r.permissions.map((p) => <span key={p.id} className="badge badge-primary mono">{p.permission}</span>)}
                             </div>
                           </td>
-                        </tr>
-                      ))}
-                    </tbody>
-                  </table>
-                </div>
-              </div>
-
-              {notifications.length > 0 && (
-                <div className="card">
-                  <h2 className="card-title" style={{ marginBottom: 10 }}>Recent In-App Notifications</h2>
-                  {notifications.slice(0, 5).map((n) => (
-                    <div key={n.id} style={{ padding: '8px 0', borderBottom: '1px solid var(--border)' }}>
-                      <strong>{n.title}</strong>
-                      <div className="muted">{n.body} · {formatTime(n.createdAt)}</div>
-                    </div>
-                  ))}
-                </div>
-              )}
-
-              <div className="card">
-                <div className="card-header">
-                  <h2 className="card-title">Audit Trail</h2>
-                </div>
-                <div className="table-wrap">
-                  <table>
-                    <thead>
-                      <tr>
-                        <th>Timestamp</th>
-                        <th>Action</th>
-                        <th>Entity</th>
-                        <th>Actor</th>
-                        <th>Details</th>
-                      </tr>
-                    </thead>
-                    <tbody>
-                      {auditLogs.map((log) => (
-                        <tr key={log.id}>
-                          <td className="muted">{formatTime(log.createdAt)}</td>
-                          <td className="mono">{log.action}</td>
-                          <td><span className="badge">{log.entityType}</span></td>
-                          <td>{log.actorEmail}</td>
-                          <td className="mono muted">{log.afterJson ?? '—'}</td>
+                          <td>
+                            <div className="row" style={{ gap: 6 }}>
+                              <button type="button" className="btn btn-sm" onClick={() => handleEditRole(r)}>
+                                Edit
+                              </button>
+                              <button
+                                type="button"
+                                className="btn btn-sm btn-danger"
+                                disabled={Boolean(r.isBuiltin)}
+                                title={r.isBuiltin ? 'Built-in roles cannot be deleted' : 'Delete role'}
+                                onClick={() => handleDeleteRole(r)}
+                              >
+                                Delete
+                              </button>
+                            </div>
+                          </td>
                         </tr>
                       ))}
                     </tbody>

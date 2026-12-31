@@ -215,6 +215,7 @@ export function App() {
   const [tagsView, setTagsView] = useState<{ slug: string; tags: Array<{ name: string; commitSha: string }> } | null>(null);
 
   const [newRel, setNewRel] = useState({ systemId: 'sys-payments', title: '', description: '', ccTo: '' });
+  const [createReleaseErrors, setCreateReleaseErrors] = useState<string[]>([]);
   const [statusMenuOpen, setStatusMenuOpen] = useState(false);
   const [releaseDetailTab, setReleaseDetailTab] = useState<'details' | 'history'>('details');
   const [editingCcTo, setEditingCcTo] = useState(false);
@@ -463,13 +464,10 @@ export function App() {
     [services, tagsByService],
   );
 
-  async function handleCreateRelease(e: React.FormEvent) {
-    e.preventDefault();
-    const selectedServices = serviceSlots.filter((slot) => slot.serviceId && slot.targetVersion);
-    if (selectedServices.length === 0) {
-      notify('Please select at least one service and version', true);
-      return;
-    }
+  function validateCreateReleaseForm(selectedServices: Array<{ serviceId: string; targetVersion: string }>): string[] {
+    const errors: string[] = [];
+
+    // Check duplicate services in the same release ticket
     const seen = new Set<string>();
     const duplicateSlugs: string[] = [];
     for (const slot of selectedServices) {
@@ -482,9 +480,36 @@ export function App() {
       }
     }
     if (duplicateSlugs.length > 0) {
-      notify(`Validation failed: duplicate service(s) selected (${duplicateSlugs.join(', ')})`, true);
+      errors.push(`Duplicate service(s) in the same release: ${duplicateSlugs.join(', ')}. Each service can only be included once.`);
+    }
+
+    // Future required-field / ticket-validity checks can be added below
+
+    return errors;
+  }
+
+  async function handleCreateRelease(e: React.FormEvent) {
+    e.preventDefault();
+    const selectedServices = serviceSlots.filter((slot) => slot.serviceId && slot.targetVersion);
+    if (!newRel.title.trim()) {
+      const msg = 'Title is required.';
+      setCreateReleaseErrors([msg]);
+      notify(msg, true);
       return;
     }
+    if (selectedServices.length === 0) {
+      const msg = 'Please select at least one service and version.';
+      setCreateReleaseErrors([msg]);
+      notify(msg, true);
+      return;
+    }
+    const validationErrors = validateCreateReleaseForm(selectedServices);
+    if (validationErrors.length > 0) {
+      setCreateReleaseErrors(validationErrors);
+      notify(validationErrors[0] ?? 'Validation failed', true);
+      return;
+    }
+    setCreateReleaseErrors([]);
     try {
       const created = await apiRequest<ReleaseItem>('/api/releases', {
         method: 'POST',
@@ -498,13 +523,16 @@ export function App() {
           services: selectedServices,
         }),
       });
+      setReleases((prev) => [created, ...prev.filter((r) => r.id !== created.id)]);
       setNewRel({ ...newRel, title: '', description: '', ccTo: '' });
       setServiceSlots(Array.from({ length: 6 }, () => ({ serviceId: '', targetVersion: '' })));
       await refreshAll();
       navigate({ page: 'release-detail', key: created.releaseKey });
       notify('Release created');
     } catch (err) {
-      notify(err instanceof Error ? err.message : 'Failed to create release', true);
+      const msg = err instanceof Error ? err.message : 'Failed to create release';
+      setCreateReleaseErrors([msg]);
+      notify(msg, true);
     }
   }
 
@@ -1089,13 +1117,42 @@ export function App() {
                 <div className="card">
                   <div className="card-header">
                     <div className="row">
-                      <button type="button" className="btn btn-sm" onClick={() => navigate({ page: 'releases' })}>
+                      <button
+                        type="button"
+                        className="btn btn-sm"
+                        onClick={() => {
+                          setCreateReleaseErrors([]);
+                          navigate({ page: 'releases' });
+                        }}
+                      >
                         ← Back to Releases
                       </button>
                       <h2 className="card-title">Create Release</h2>
                     </div>
                   </div>
-                  <form onSubmit={handleCreateRelease} style={{ width: '100%' }}>
+                  <form onSubmit={handleCreateRelease} noValidate style={{ width: '100%' }}>
+                    {createReleaseErrors.length > 0 && (
+                      <div
+                        role="alert"
+                        style={{
+                          marginBottom: 16,
+                          padding: '10px 14px',
+                          borderRadius: 8,
+                          background: '#fef2f2',
+                          border: '1px solid #fecaca',
+                          color: '#991b1b',
+                          fontSize: 13,
+                        }}
+                      >
+                        <strong>Cannot create release:</strong>
+                        <ul style={{ margin: '6px 0 0', paddingLeft: 18 }}>
+                          {createReleaseErrors.map((err, i) => (
+                            <li key={i}>{err}</li>
+                          ))}
+                        </ul>
+                      </div>
+                    )}
+
                     <div className="field">
                       <label>Title</label>
                       <input
@@ -1145,25 +1202,6 @@ export function App() {
                           />
                         ))}
                       </div>
-                      {(() => {
-                        const seen = new Set<string>();
-                        const dups: string[] = [];
-                        for (const slot of serviceSlots) {
-                          if (!slot.serviceId) continue;
-                          if (seen.has(slot.serviceId)) {
-                            const slug = services.find((s) => s.id === slot.serviceId)?.slug ?? slot.serviceId;
-                            if (!dups.includes(slug)) dups.push(slug);
-                          } else {
-                            seen.add(slot.serviceId);
-                          }
-                        }
-                        if (dups.length === 0) return null;
-                        return (
-                          <div style={{ marginTop: 8, color: 'var(--danger)', fontSize: 13, fontWeight: 500 }}>
-                            Duplicate service(s) detected: {dups.join(', ')}. Each service can only be included once per release.
-                          </div>
-                        );
-                      })()}
                     </div>
 
                     <div className="field" style={{ marginTop: 16 }}>

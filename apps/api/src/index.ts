@@ -43,9 +43,11 @@ import {
   DEFAULT_DEV_ENCRYPTION_KEY,
   DEFAULT_DEV_JWT_SECRET,
   createFluxaStore,
+  type FluxaDatabaseState,
   type FluxaStore,
   type PersistenceHook,
 } from './store';
+import { loadD1AppState, loadD1AppStateVersion, saveD1AppState } from './d1-store';
 import type { FluxaEnv } from './types';
 
 export interface CreateAppOptions {
@@ -83,17 +85,50 @@ function safeJsonParse<T>(raw: string | null | undefined, fallback: T): T {
 export function createApp(options?: CreateAppOptions) {
   const app = new Hono<{ Bindings: FluxaEnv; Variables: AppVariables }>();
   let storePromise: Promise<FluxaStore> | null = null;
+  let lastD1Version: number | null = null;
 
-  const getStore = (env?: FluxaEnv) => {
+  const getStore = async (env?: FluxaEnv) => {
+    const db = env?.DB;
     if (!storePromise) {
+      const persistence: PersistenceHook | undefined = options?.persistence
+        ? options.persistence
+        : db
+          ? {
+              async load() {
+                const loaded = await loadD1AppState<FluxaDatabaseState>(db);
+                if (!loaded) return null;
+                lastD1Version = loaded.updatedAt;
+                return loaded.state;
+              },
+              async save(state) {
+                lastD1Version = await saveD1AppState(db, state);
+              },
+            }
+          : undefined;
+
       storePromise = createFluxaStore({
-        persistence: options?.persistence,
+        persistence,
         encryptionKey: options?.encryptionKey ?? env?.ENCRYPTION_KEY ?? DEFAULT_DEV_ENCRYPTION_KEY,
-        db: env?.DB,
+        db,
         r2: options?.r2 ?? env?.ARTIFACTS,
       });
     }
-    return storePromise;
+
+    const store = await storePromise;
+
+    // Cross-isolate sync on Cloudflare Workers when backed by D1
+    if (!options?.persistence && db) {
+      const remoteVersion = await loadD1AppStateVersion(db);
+      if (remoteVersion !== null && remoteVersion !== lastD1Version) {
+        const fresh = await loadD1AppState<FluxaDatabaseState>(db);
+        if (fresh) {
+          Object.assign(store.state, fresh.state);
+          lastD1Version = fresh.updatedAt;
+        }
+      }
+    }
+
+    return store;
   };
 
   // Structured JSON logging & store/auth hydration

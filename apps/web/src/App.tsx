@@ -1308,9 +1308,11 @@ export function App() {
                                   {sys.description && <div className="muted">{sys.description}</div>}
                                 </td>
                                 <td>
-                                  {sys.ownerName ??
+                                  {(
+                                    sys.ownerName ??
                                     demoUsers.find((u) => u.email.toLowerCase() === sys.ownerEmail.toLowerCase())?.displayName ??
-                                    sys.ownerEmail}
+                                    sys.ownerEmail
+                                  ).replace(/\s*\([^)]*\)/g, '').trim()}
                                 </td>
                                 <td>
                                   <div className="row">
@@ -1335,10 +1337,11 @@ export function App() {
                                   <div className="row">
                                     {sys.members.length === 0 && <span className="muted">—</span>}
                                     {sys.members.map((m) => {
-                                      const memberName =
+                                      const memberName = (
                                         m.userName ??
                                         demoUsers.find((u) => u.email.toLowerCase() === m.userEmail.toLowerCase())?.displayName ??
-                                        m.userEmail;
+                                        m.userEmail
+                                      ).replace(/\s*\([^)]*\)/g, '').trim();
                                       return (
                                         <span key={m.id} className="badge">{memberName}: {m.roleName}</span>
                                       );

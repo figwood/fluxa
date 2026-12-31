@@ -9,4 +9,5 @@ export interface FluxaEnv {
   ENVIRONMENT: string;
   ENCRYPTION_KEY?: string;
   JWT_SECRET?: string;
+  DEMO?: string;
 }

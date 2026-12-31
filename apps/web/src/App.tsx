@@ -3,6 +3,7 @@ import { apiRequest, getStoredToken, setStoredToken } from './api';
 import { parseRoute, pushRoute, type AppRoute } from './router';
 import { WorkflowEditor, type WorkflowData } from './WorkflowEditor';
 import { ServiceVersionCascader } from './Cascader';
+import { SetupWizard } from './SetupWizard';
 
 type TabKey = 'statistics' | 'catalog' | 'releases' | 'workflows' | 'governance';
 
@@ -281,6 +282,8 @@ export function App() {
 
   const [demoUsers, setDemoUsers] = useState<DemoUser[]>([]);
   const [currentUser, setCurrentUser] = useState<DemoUser | null>(null);
+  const [setupStatus, setSetupStatus] = useState<{ demoMode: boolean; setupCompleted: boolean; needsAdmin: boolean } | null>(null);
+  const [loginForm, setLoginForm] = useState({ email: '', password: '' });
 
   const [summary, setSummary] = useState<DashboardSummary | null>(null);
   const [systems, setSystems] = useState<SystemItem[]>([]);
@@ -458,8 +461,9 @@ export function App() {
   useEffect(() => {
     (async () => {
       try {
-        const demos = await apiRequest<{ users: DemoUser[] }>('/api/auth/demo-users');
-        setDemoUsers(demos.users);
+        const status = await apiRequest<{ demoMode: boolean; setupCompleted: boolean; needsAdmin: boolean }>('/api/setup/status');
+        setSetupStatus(status);
+
         if (getStoredToken()) {
           try {
             const me = await apiRequest<{ user: DemoUser }>('/api/auth/me');
@@ -468,21 +472,51 @@ export function App() {
             setStoredToken(null);
           }
         }
-        if (!getStoredToken() && demos.users.length > 0) {
-          const login = await apiRequest<{ token: string; user: DemoUser }>('/api/auth/demo-login', {
-            method: 'POST',
-            body: JSON.stringify({ email: 'lead@fluxa.dev' }),
-          });
-          setStoredToken(login.token);
-          setCurrentUser(login.user);
+
+        if (status.demoMode) {
+          const demos = await apiRequest<{ users: DemoUser[] }>('/api/auth/demo-users');
+          setDemoUsers(demos.users);
+          if (!getStoredToken() && demos.users.length > 0) {
+            const login = await apiRequest<{ token: string; user: DemoUser }>('/api/auth/demo-login', {
+              method: 'POST',
+              body: JSON.stringify({ email: 'lead@fluxa.dev' }),
+            });
+            setStoredToken(login.token);
+            setCurrentUser(login.user);
+          }
+          await refreshAll();
+        } else if (status.setupCompleted && getStoredToken()) {
+          await refreshAll();
         }
-        await refreshAll();
       } catch (err) {
         notify(err instanceof Error ? err.message : 'Failed to load data', true);
       }
     })();
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
+
+  async function handleLocalLogin(e: React.FormEvent) {
+    e.preventDefault();
+    try {
+      const login = await apiRequest<{ token: string; user: DemoUser }>('/api/auth/login', {
+        method: 'POST',
+        body: JSON.stringify(loginForm),
+      });
+      setStoredToken(login.token);
+      setCurrentUser(login.user);
+      setLoginForm({ email: '', password: '' });
+      await refreshAll();
+      notify(`Signed in as ${login.user.displayName}`);
+    } catch (err) {
+      notify(err instanceof Error ? err.message : 'Invalid email or password', true);
+    }
+  }
+
+  function handleLogout() {
+    setStoredToken(null);
+    setCurrentUser(null);
+    notify('Signed out');
+  }
 
   async function switchDemoUser(email: string) {
     try {
@@ -992,6 +1026,85 @@ export function App() {
     return true;
   }
 
+  if (!setupStatus) {
+    return (
+      <div style={{ minHeight: '100vh', display: 'flex', alignItems: 'center', justifyContent: 'center', background: 'var(--bg)' }}>
+        <div className="muted">Loading Fluxa...</div>
+      </div>
+    );
+  }
+
+  if (!setupStatus.demoMode && !setupStatus.setupCompleted) {
+    return (
+      <>
+        <SetupWizard
+          needsAdmin={setupStatus.needsAdmin}
+          currentUserEmail={currentUser?.email}
+          onNotify={notify}
+          onAdminCreated={(user) => {
+            setCurrentUser({ ...user, authSource: 'local' } as DemoUser);
+            setSetupStatus((prev) => (prev ? { ...prev, needsAdmin: false } : prev));
+          }}
+          onComplete={async (goToCreateRelease) => {
+            setSetupStatus((prev) => (prev ? { ...prev, setupCompleted: true, needsAdmin: false } : prev));
+            await refreshAll();
+            if (goToCreateRelease) {
+              navigate({ page: 'release-new' });
+            } else {
+              navigate({ page: 'releases' });
+            }
+            notify('Setup completed! Ready to release.');
+          }}
+        />
+        {toast && <div className={`toast ${toast.error ? 'error' : ''}`}>{toast.msg}</div>}
+      </>
+    );
+  }
+
+  if (!setupStatus.demoMode && setupStatus.setupCompleted && !currentUser) {
+    return (
+      <div style={{ minHeight: '100vh', display: 'flex', alignItems: 'center', justifyContent: 'center', background: 'var(--bg)', padding: 16 }}>
+        <div className="card" style={{ width: '100%', maxWidth: 420 }}>
+          <div className="row" style={{ gap: 10, marginBottom: 16 }}>
+            <img src="/fluxa-icon.jpg" alt="Fluxa" style={{ width: 32, height: 32, borderRadius: 8, objectFit: 'cover' }} />
+            <div>
+              <h1 style={{ margin: 0, fontSize: 20 }}>Sign in to Fluxa</h1>
+              <div className="muted" style={{ fontSize: 12 }}>Internal Developer Platform</div>
+            </div>
+          </div>
+          <form onSubmit={handleLocalLogin}>
+            <div className="field" style={{ marginBottom: 12 }}>
+              <label>Email</label>
+              <input
+                className="input"
+                type="email"
+                placeholder="you@company.com"
+                value={loginForm.email}
+                onChange={(e) => setLoginForm({ ...loginForm, email: e.target.value })}
+                required
+              />
+            </div>
+            <div className="field" style={{ marginBottom: 16 }}>
+              <label>Password</label>
+              <input
+                className="input"
+                type="password"
+                placeholder="Enter your password"
+                value={loginForm.password}
+                onChange={(e) => setLoginForm({ ...loginForm, password: e.target.value })}
+                required
+              />
+            </div>
+            <button type="submit" className="btn btn-primary" style={{ width: '100%' }}>
+              Sign In
+            </button>
+          </form>
+        </div>
+        {toast && <div className={`toast ${toast.error ? 'error' : ''}`}>{toast.msg}</div>}
+      </div>
+    );
+  }
+
   return (
     <div className={`layout ${showSidebar ? '' : 'sidebar-hidden'}`}>
       {showSidebar && (
@@ -1046,19 +1159,30 @@ export function App() {
             <h1 className="topbar-title">{navItems.find((n) => n.key === tab)?.label ?? 'Releases'}</h1>
           </div>
           <div className="topbar-right">
-            <span className="muted">Persona:</span>
-            <select
-              className="select"
-              style={{ width: 'auto', minWidth: 190 }}
-              value={currentUser?.email ?? ''}
-              onChange={(e) => switchDemoUser(e.target.value)}
-            >
-              {demoUsers.map((u) => (
-                <option key={u.email} value={u.email}>
-                  {u.displayName}
-                </option>
-              ))}
-            </select>
+            {setupStatus.demoMode ? (
+              <>
+                <span className="muted">Persona:</span>
+                <select
+                  className="select"
+                  style={{ width: 'auto', minWidth: 190 }}
+                  value={currentUser?.email ?? ''}
+                  onChange={(e) => switchDemoUser(e.target.value)}
+                >
+                  {demoUsers.map((u) => (
+                    <option key={u.email} value={u.email}>
+                      {u.displayName}
+                    </option>
+                  ))}
+                </select>
+              </>
+            ) : (
+              <div className="row" style={{ gap: 8 }}>
+                <span style={{ fontWeight: 600, fontSize: 13 }}>{currentUser?.displayName}</span>
+                <button type="button" className="btn btn-sm" onClick={handleLogout}>
+                  Sign Out
+                </button>
+              </div>
+            )}
           </div>
         </header>
 

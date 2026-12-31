@@ -60,6 +60,7 @@ export interface CreateAppOptions {
   encryptionKey?: string;
   jwtSecret?: string;
   r2?: R2Bucket;
+  demoMode?: boolean;
 }
 
 interface Actor {
@@ -93,7 +94,15 @@ export function createApp(options?: CreateAppOptions) {
   let storePromise: Promise<FluxaStore> | null = null;
   let lastD1Version: number | null = null;
 
+  const isDemoMode = (env?: FluxaEnv) => {
+    if (options?.demoMode !== undefined) return options.demoMode;
+    const raw = env?.DEMO ?? (typeof process !== 'undefined' ? process.env?.DEMO : undefined);
+    if (raw === undefined || raw === '') return true;
+    return raw !== '0' && raw.toLowerCase() !== 'false';
+  };
+
   const getStore = async (env?: FluxaEnv) => {
+    const demoMode = isDemoMode(env);
     const db = env?.DB;
     if (!storePromise) {
       const persistence: PersistenceHook | undefined = options?.persistence
@@ -117,6 +126,7 @@ export function createApp(options?: CreateAppOptions) {
         encryptionKey: options?.encryptionKey ?? env?.ENCRYPTION_KEY ?? DEFAULT_DEV_ENCRYPTION_KEY,
         db,
         r2: options?.r2 ?? env?.ARTIFACTS,
+        demoMode,
       });
     }
 
@@ -134,11 +144,11 @@ export function createApp(options?: CreateAppOptions) {
       }
     }
 
-    // Ensure notifyGroups array exists and seed default groups matching existing systems
+    // Ensure notifyGroups array exists and seed default groups only in demo mode
     if (!Array.isArray(store.state.notifyGroups)) {
       store.state.notifyGroups = [];
     }
-    if (store.state.notifyGroups.length === 0) {
+    if (demoMode && store.state.notifyGroups.length === 0) {
       const nowTs = Date.now();
       store.state.notifyGroups.push(
         {
@@ -606,7 +616,215 @@ export function createApp(options?: CreateAppOptions) {
     return c.json({ users });
   });
 
+  // -------------------------------------------------------------------------
+  // Setup Wizard & Users Management (DEMO=0)
+  // -------------------------------------------------------------------------
+
+  app.get('/api/setup/status', (c) => {
+    const store = c.get('store');
+    const demoMode = isDemoMode(c.env);
+    const setupCompleted = demoMode ? true : store.state.setupCompleted === true;
+    const needsAdmin = !demoMode && store.state.users.length === 0;
+    return c.json({
+      demoMode,
+      setupCompleted,
+      needsAdmin,
+      counts: {
+        users: store.state.users.length,
+        systems: store.state.systems.length,
+        services: store.state.services.length,
+        environments: store.state.environments.length,
+        notifyGroups: (store.state.notifyGroups ?? []).length,
+        releases: store.state.releases.length,
+      },
+    });
+  });
+
+  app.post('/api/setup/admin', async (c) => {
+    const store = c.get('store');
+    if (isDemoMode(c.env)) {
+      return c.json({ error: 'Setup wizard is disabled in demo mode (DEMO=1)' }, 400);
+    }
+    if (store.state.users.length > 0) {
+      return c.json({ error: 'Initial administrator already exists' }, 409);
+    }
+    const parsed = registerSchema.safeParse(await c.req.json());
+    if (!parsed.success) {
+      return c.json({ error: 'Invalid payload', issues: parsed.error.issues }, 400);
+    }
+    const email = parsed.data.email.toLowerCase();
+    const adminRole = store.state.roles.find((r) => r.id === 'role-admin' || r.name === 'admin');
+    const user = {
+      id: crypto.randomUUID(),
+      email,
+      displayName: parsed.data.displayName.trim(),
+      passwordHash: await hashPassword(parsed.data.password),
+      authSource: 'local' as const,
+      globalRoleIds: adminRole ? [adminRole.id] : [],
+      createdAt: Date.now(),
+    };
+    store.state.users.push(user);
+    store.recordAudit({
+      entityType: 'user',
+      entityId: user.id,
+      action: 'setup:create_admin',
+      actorEmail: user.email,
+      beforeJson: null,
+      afterJson: JSON.stringify({ email: user.email, displayName: user.displayName, roles: user.globalRoleIds }),
+    });
+    await store.persist();
+    const token = await signJwt({ sub: user.id, email: user.email, displayName: user.displayName }, c.get('jwtSecret'));
+    return c.json(
+      {
+        token,
+        user: {
+          id: user.id,
+          email: user.email,
+          displayName: user.displayName,
+          authSource: user.authSource,
+          access: store.getUserPermissions(user.email),
+        },
+      },
+      201,
+    );
+  });
+
+  app.post('/api/setup/complete', async (c) => {
+    const actor = requireActor(c);
+    if (!actor) return c.json({ error: 'Unauthorized' }, 401);
+    const store = c.get('store');
+    if (!store.getUserPermissions(actor.email).isSysAdmin) {
+      return c.json({ error: 'Forbidden: admin required' }, 403);
+    }
+    store.state.setupCompleted = true;
+    store.recordAudit({
+      entityType: 'system',
+      entityId: 'setup',
+      action: 'setup:completed',
+      actorEmail: actor.email,
+      beforeJson: null,
+      afterJson: JSON.stringify({
+        users: store.state.users.length,
+        environments: store.state.environments.length,
+        notifyGroups: (store.state.notifyGroups ?? []).length,
+        systems: store.state.systems.length,
+        services: store.state.services.length,
+      }),
+    });
+    await store.persist();
+    return c.json({ ok: true, setupCompleted: true });
+  });
+
+  app.get('/api/users', (c) => {
+    const actor = requireActor(c);
+    if (!actor) return c.json({ error: 'Unauthorized' }, 401);
+    const store = c.get('store');
+    const roleById = new Map(store.state.roles.map((r) => [r.id, r]));
+    return c.json({
+      users: store.state.users.map((u) => ({
+        id: u.id,
+        email: u.email,
+        displayName: u.displayName,
+        authSource: u.authSource,
+        globalRoleIds: u.globalRoleIds ?? [],
+        globalRoleNames: (u.globalRoleIds ?? []).map((rid) => roleById.get(rid)?.name ?? rid),
+        createdAt: u.createdAt,
+      })),
+    });
+  });
+
+  app.post('/api/users', async (c) => {
+    const actor = requireActor(c);
+    if (!actor) return c.json({ error: 'Unauthorized' }, 401);
+    const store = c.get('store');
+    if (!store.getUserPermissions(actor.email).isSysAdmin) {
+      return c.json({ error: 'Forbidden: admin required' }, 403);
+    }
+    const body = (await c.req.json()) as {
+      email?: string;
+      displayName?: string;
+      password?: string;
+      globalRoleIds?: string[];
+    };
+    const parsed = registerSchema.safeParse(body);
+    if (!parsed.success) {
+      return c.json({ error: 'Invalid payload', issues: parsed.error.issues }, 400);
+    }
+    const email = parsed.data.email.toLowerCase();
+    if (store.state.users.some((u) => u.email.toLowerCase() === email)) {
+      return c.json({ error: 'Email already exists' }, 409);
+    }
+    const validRoleIds = Array.isArray(body.globalRoleIds)
+      ? body.globalRoleIds.filter((rid) => store.state.roles.some((r) => r.id === rid))
+      : [];
+    const user = {
+      id: crypto.randomUUID(),
+      email,
+      displayName: parsed.data.displayName.trim(),
+      passwordHash: await hashPassword(parsed.data.password),
+      authSource: 'local' as const,
+      globalRoleIds: validRoleIds,
+      createdAt: Date.now(),
+    };
+    store.state.users.push(user);
+    store.recordAudit({
+      entityType: 'user',
+      entityId: user.id,
+      action: 'user:create',
+      actorEmail: actor.email,
+      beforeJson: null,
+      afterJson: JSON.stringify({ email: user.email, displayName: user.displayName, globalRoleIds: validRoleIds }),
+    });
+    await store.persist();
+    const roleById = new Map(store.state.roles.map((r) => [r.id, r]));
+    return c.json(
+      {
+        id: user.id,
+        email: user.email,
+        displayName: user.displayName,
+        authSource: user.authSource,
+        globalRoleIds: validRoleIds,
+        globalRoleNames: validRoleIds.map((rid) => roleById.get(rid)?.name ?? rid),
+        createdAt: user.createdAt,
+      },
+      201,
+    );
+  });
+
+  app.delete('/api/users/:id', async (c) => {
+    const actor = requireActor(c);
+    if (!actor) return c.json({ error: 'Unauthorized' }, 401);
+    const store = c.get('store');
+    if (!store.getUserPermissions(actor.email).isSysAdmin) {
+      return c.json({ error: 'Forbidden: admin required' }, 403);
+    }
+    const id = c.req.param('id');
+    const idx = store.state.users.findIndex((u) => u.id === id);
+    if (idx === -1) return c.json({ error: 'User not found' }, 404);
+    const target = store.state.users[idx]!;
+    if (target.email.toLowerCase() === actor.email.toLowerCase()) {
+      return c.json({ error: 'Cannot delete the currently signed-in account' }, 400);
+    }
+    store.state.users.splice(idx, 1);
+    store.state.systemMembers = store.state.systemMembers.filter(
+      (m) => m.userEmail.toLowerCase() !== target.email.toLowerCase(),
+    );
+    store.recordAudit({
+      entityType: 'user',
+      entityId: target.id,
+      action: 'user:delete',
+      actorEmail: actor.email,
+      beforeJson: JSON.stringify({ email: target.email, displayName: target.displayName }),
+      afterJson: null,
+    });
+    await store.persist();
+    return c.json({ ok: true, id: target.id });
+  });
+
   app.post('/api/auth/demo-login', async (c) => {
+    if (!isDemoMode(c.env)) {
+      return c.json({ error: 'Demo login is disabled when DEMO=0' }, 403);
+    }
     const body = (await c.req.json()) as { email?: string };
     const email = (body.email ?? '').toLowerCase();
     const store = c.get('store');

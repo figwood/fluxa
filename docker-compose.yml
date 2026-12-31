@@ -8,6 +8,7 @@ services:
     environment:
       NODE_ENV: production
       PORT: 3000
+      DEMO: ${DEMO:-1}
       STATIC_DIR: /app/public
       DB_DRIVER: ${DB_DRIVER:-sqlite}
       DATA_DIR: /data

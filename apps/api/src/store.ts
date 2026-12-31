@@ -8,6 +8,7 @@ export interface StoredUser {
   displayName: string;
   passwordHash: string | null;
   authSource: 'local' | 'oidc' | 'demo';
+  globalRoleIds?: string[];
   createdAt: number;
 }
 
@@ -226,6 +227,7 @@ export interface FluxaDatabaseState {
   artifacts: Record<string, string>;
   releaseCounter: number;
   seeded: boolean;
+  setupCompleted?: boolean;
 }
 
 // 32-byte base64 key used only when ENCRYPTION_KEY env is unset in local dev / tests
@@ -256,6 +258,7 @@ export function createEmptyState(): FluxaDatabaseState {
     artifacts: {},
     releaseCounter: 102,
     seeded: false,
+    setupCompleted: true,
   };
 }
 
@@ -282,7 +285,9 @@ export async function createFluxaStore(options?: {
   persistence?: PersistenceHook;
   db?: D1Database;
   r2?: R2Bucket;
+  demoMode?: boolean;
 }): Promise<FluxaStore> {
+  const demoMode = options?.demoMode !== false;
   const encryptionKey = options?.encryptionKey || DEFAULT_DEV_ENCRYPTION_KEY;
   const loaded = options?.persistence ? await options.persistence.load() : null;
   const state = loaded ?? createEmptyState();
@@ -295,6 +300,30 @@ export async function createFluxaStore(options?: {
       const seed = createSeedData();
       state.permissions = seed.permissions;
       state.roles = seed.roles;
+      state.workflows = seed.workflows;
+      state.workflowStatuses = seed.workflowStatuses;
+      state.workflowTransitions = seed.workflowTransitions;
+
+      if (!demoMode) {
+        // Non-demo mode: clean database with only core RBAC roles/permissions and built-in workflow templates
+        state.users = [];
+        state.environments = [];
+        state.systems = [];
+        state.systemMembers = [];
+        state.services = [];
+        state.serviceEnvStates = [];
+        state.envVars = [];
+        state.releases = [];
+        state.releaseItems = [];
+        state.integrations = [];
+        state.notifyGroups = [];
+        state.releaseCounter = 100;
+        state.setupCompleted = false;
+        state.seeded = true;
+        await store.persist();
+        return;
+      }
+
       state.users = seed.users.map((u) => ({ ...u, passwordHash: null }));
       state.environments = seed.environments;
       state.systems = seed.systems;
@@ -316,9 +345,6 @@ export async function createFluxaStore(options?: {
           updatedAt: ev.updatedAt,
         });
       }
-      state.workflows = seed.workflows;
-      state.workflowStatuses = seed.workflowStatuses;
-      state.workflowTransitions = seed.workflowTransitions;
       state.releases = seed.releases;
       state.releaseItems = seed.releaseItems;
       state.integrations = [];
@@ -343,6 +369,7 @@ export async function createFluxaStore(options?: {
         afterJson: JSON.stringify({ systems: seed.systems.length, services: seed.services.length, releases: seed.releases.length }),
         createdAt: Date.now(),
       });
+      state.setupCompleted = true;
       state.seeded = true;
       await store.persist();
     },
@@ -391,18 +418,25 @@ export async function createFluxaStore(options?: {
     },
     getUserPermissions(email: string, systemId?: string) {
       const normalized = email.toLowerCase();
-      const isSysAdmin = normalized === 'admin@fluxa.dev';
       const globalRoles: string[] = [];
       const systemRoles: string[] = [];
       const permSet = new Set<string>();
 
-      if (isSysAdmin) {
-        globalRoles.push('sys_admin');
-        permSet.add('*');
-      }
-
       const permById = new Map(state.permissions.map((p) => [p.id, p.permission]));
       const roleById = new Map(state.roles.map((r) => [r.id, r]));
+
+      const user = state.users.find((u) => u.email.toLowerCase() === normalized);
+      if (user?.globalRoleIds?.length) {
+        for (const rid of user.globalRoleIds) {
+          const role = roleById.get(rid);
+          if (!role) continue;
+          if (!globalRoles.includes(role.name)) globalRoles.push(role.name);
+          for (const pid of role.permissionIds) {
+            const p = permById.get(pid);
+            if (p) permSet.add(p);
+          }
+        }
+      }
 
       let isSystemMember = false;
       for (const member of state.systemMembers) {
@@ -420,6 +454,17 @@ export async function createFluxaStore(options?: {
           const p = permById.get(pid);
           if (p) permSet.add(p);
         }
+      }
+
+      const isSysAdmin =
+        (demoMode && normalized === 'admin@fluxa.dev') ||
+        globalRoles.includes('admin') ||
+        globalRoles.includes('sys_admin') ||
+        permSet.has('*');
+
+      if (isSysAdmin) {
+        if (!globalRoles.includes('sys_admin')) globalRoles.push('sys_admin');
+        permSet.add('*');
       }
 
       return {

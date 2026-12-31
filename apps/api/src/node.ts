@@ -53,12 +53,14 @@ function resolvePersistence(): {
   };
 }
 
+const demoMode = process.env.DEMO !== '0' && process.env.DEMO?.toLowerCase() !== 'false';
 const { driver: storageDriver, persistence, meta } = resolvePersistence();
 
 const app = createApp({
   persistence,
   encryptionKey: process.env.ENCRYPTION_KEY,
   jwtSecret: process.env.JWT_SECRET,
+  demoMode,
 });
 
 if (existsSync(staticDir)) {
@@ -77,6 +79,7 @@ serve(
         service: 'fluxa-api',
         runtime: 'node',
         port: info.port,
+        demoMode,
         storageDriver,
         ...meta,
         staticDir: existsSync(staticDir) ? staticDir : null,

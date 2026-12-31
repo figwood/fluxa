@@ -1175,28 +1175,37 @@ export function App() {
                       const stageChange = (change: EnvChangeItem) => {
                         setStagedEnvChanges((prev) => {
                           const rest = prev.filter(
-                            (c) => !(c.envKey === change.envKey && c.scope === change.scope && c.key === change.key),
+                            (c) => !(c.envKey === change.envKey && c.key === change.key),
                           );
                           return [...rest, change];
                         });
                       };
-                      const unstageChange = (envKey: 'staging' | 'prod', scope: 'system' | 'service', key: string) => {
+                      const unstageChange = (envKey: 'staging' | 'prod', key: string) => {
                         setStagedEnvChanges((prev) =>
-                          prev.filter((c) => !(c.envKey === envKey && c.scope === scope && c.key === key)),
+                          prev.filter((c) => !(c.envKey === envKey && c.key === key)),
                         );
                       };
                       const renderEnvEditor = (envKey: 'staging' | 'prod', envLabel: string) => {
-                        const existingRows = envVars.filter(
-                          (ev) =>
-                            ev.envKey === envKey &&
-                            ((ev.scope === 'system' && ev.scopeId === newRel.systemId) ||
-                              (Boolean(singleSvcId) && ev.scope === 'service' && ev.scopeId === singleSvcId)),
-                        );
+                        // Show effective vars for this service (service overrides system)
+                        const mergedByKey = new Map<string, EnvVarRow>();
+                        for (const ev of envVars) {
+                          if (ev.envKey === envKey && ev.scope === 'system' && ev.scopeId === newRel.systemId) {
+                            mergedByKey.set(ev.key, ev);
+                          }
+                        }
+                        if (singleSvcId) {
+                          for (const ev of envVars) {
+                            if (ev.envKey === envKey && ev.scope === 'service' && ev.scopeId === singleSvcId) {
+                              mergedByKey.set(ev.key, ev);
+                            }
+                          }
+                        }
+                        const existingRows = Array.from(mergedByKey.values()).sort((a, b) => a.key.localeCompare(b.key));
                         const addedRows = stagedEnvChanges.filter(
                           (c) =>
                             c.envKey === envKey &&
                             c.op === 'create' &&
-                            !existingRows.some((r) => r.scope === c.scope && r.key === c.key),
+                            !existingRows.some((r) => r.key === c.key),
                         );
 
                         return (
@@ -1219,7 +1228,6 @@ export function App() {
                               <table>
                                 <thead>
                                   <tr>
-                                    <th>Scope</th>
                                     <th>Key</th>
                                     <th>Value</th>
                                     <th>Status</th>
@@ -1229,22 +1237,20 @@ export function App() {
                                 <tbody>
                                   {existingRows.length === 0 && addedRows.length === 0 && (
                                     <tr>
-                                      <td colSpan={5} className="muted" style={{ textAlign: 'center', padding: 14 }}>
+                                      <td colSpan={4} className="muted" style={{ textAlign: 'center', padding: 14 }}>
                                         No environment variables found for this environment.
                                       </td>
                                     </tr>
                                   )}
                                   {existingRows.map((ev) => {
                                     const staged = stagedEnvChanges.find(
-                                      (c) => c.envKey === envKey && c.scope === ev.scope && c.key === ev.key,
+                                      (c) => c.envKey === envKey && c.key === ev.key,
                                     );
                                     const isEditing =
                                       editingEnvRow?.envKey === envKey &&
-                                      editingEnvRow?.scope === ev.scope &&
                                       editingEnvRow?.key === ev.key;
                                     return (
                                       <tr key={ev.id}>
-                                        <td><span className="badge">{ev.scope}</span></td>
                                         <td className="mono"><strong>{ev.key}</strong></td>
                                         <td className="mono">
                                           {isEditing ? (
@@ -1294,7 +1300,7 @@ export function App() {
                                                   onClick={() => {
                                                     stageChange({
                                                       envKey,
-                                                      scope: ev.scope,
+                                                      scope: 'service',
                                                       op: 'update',
                                                       key: ev.key,
                                                       value: editingEnvRow.value,
@@ -1317,7 +1323,7 @@ export function App() {
                                                   onClick={() =>
                                                     setEditingEnvRow({
                                                       envKey,
-                                                      scope: ev.scope,
+                                                      scope: 'service',
                                                       key: ev.key,
                                                       value: staged?.op === 'update' ? staged.value : (ev.isSecret ? '' : ev.value),
                                                       isSecret: staged?.isSecret ?? ev.isSecret,
@@ -1330,7 +1336,7 @@ export function App() {
                                                   <button
                                                     type="button"
                                                     className="btn btn-sm"
-                                                    onClick={() => unstageChange(envKey, ev.scope, ev.key)}
+                                                    onClick={() => unstageChange(envKey, ev.key)}
                                                   >
                                                     Undo
                                                   </button>
@@ -1341,7 +1347,7 @@ export function App() {
                                                     onClick={() =>
                                                       stageChange({
                                                         envKey,
-                                                        scope: ev.scope,
+                                                        scope: 'service',
                                                         op: 'delete',
                                                         key: ev.key,
                                                         value: '',
@@ -1360,8 +1366,7 @@ export function App() {
                                     );
                                   })}
                                   {addedRows.map((ch) => (
-                                    <tr key={`new-${ch.envKey}-${ch.scope}-${ch.key}`}>
-                                      <td><span className="badge">{ch.scope}</span></td>
+                                    <tr key={`new-${ch.envKey}-${ch.key}`}>
                                       <td className="mono"><strong>{ch.key}</strong></td>
                                       <td className="mono">{ch.isSecret ? '********' : ch.value}</td>
                                       <td><span className="badge badge-success">CREATE</span></td>
@@ -1369,7 +1374,7 @@ export function App() {
                                         <button
                                           type="button"
                                           className="btn btn-sm"
-                                          onClick={() => unstageChange(ch.envKey, ch.scope, ch.key)}
+                                          onClick={() => unstageChange(ch.envKey, ch.key)}
                                         >
                                           Remove
                                         </button>
@@ -1381,32 +1386,15 @@ export function App() {
                             </div>
 
                             <div className="row" style={{ gap: 8, marginTop: 10, flexWrap: 'wrap' }}>
-                              <select
-                                className="select"
-                                style={{ width: 120 }}
-                                value={envDraft.envKey === envKey ? envDraft.scope : 'service'}
-                                onChange={(e) =>
-                                  setEnvDraft({
-                                    envKey,
-                                    scope: e.target.value as 'system' | 'service',
-                                    key: envDraft.envKey === envKey ? envDraft.key : '',
-                                    value: envDraft.envKey === envKey ? envDraft.value : '',
-                                    isSecret: envDraft.envKey === envKey ? envDraft.isSecret : false,
-                                  })
-                                }
-                              >
-                                <option value="service">service</option>
-                                <option value="system">system</option>
-                              </select>
                               <input
                                 className="input mono"
-                                style={{ width: 190 }}
+                                style={{ width: 210 }}
                                 placeholder="NEW_VAR_KEY"
                                 value={envDraft.envKey === envKey ? envDraft.key : ''}
                                 onChange={(e) =>
                                   setEnvDraft({
                                     envKey,
-                                    scope: envDraft.envKey === envKey ? envDraft.scope : 'service',
+                                    scope: 'service',
                                     key: e.target.value.toUpperCase().replace(/[^A-Z0-9_]/g, ''),
                                     value: envDraft.envKey === envKey ? envDraft.value : '',
                                     isSecret: envDraft.envKey === envKey ? envDraft.isSecret : false,
@@ -1421,7 +1409,7 @@ export function App() {
                                 onChange={(e) =>
                                   setEnvDraft({
                                     envKey,
-                                    scope: envDraft.envKey === envKey ? envDraft.scope : 'service',
+                                    scope: 'service',
                                     key: envDraft.envKey === envKey ? envDraft.key : '',
                                     value: e.target.value,
                                     isSecret: envDraft.envKey === envKey ? envDraft.isSecret : false,
@@ -1435,7 +1423,7 @@ export function App() {
                                   onChange={(e) =>
                                     setEnvDraft({
                                       envKey,
-                                      scope: envDraft.envKey === envKey ? envDraft.scope : 'service',
+                                      scope: 'service',
                                       key: envDraft.envKey === envKey ? envDraft.key : '',
                                       value: envDraft.envKey === envKey ? envDraft.value : '',
                                       isSecret: e.target.checked,
@@ -1452,27 +1440,21 @@ export function App() {
                                     notify('Enter a variable key first', true);
                                     return;
                                   }
-                                  if (envDraft.scope === 'service' && !singleSvcId) {
-                                    notify('Select a service first before adding a service variable', true);
+                                  if (!singleSvcId) {
+                                    notify('Select a service first before adding a variable', true);
                                     return;
                                   }
                                   const key = envDraft.key.trim().toUpperCase();
-                                  const exists = envVars.some(
-                                    (ev) =>
-                                      ev.envKey === envKey &&
-                                      ev.scope === envDraft.scope &&
-                                      ev.key === key &&
-                                      (ev.scope === 'system' ? ev.scopeId === newRel.systemId : ev.scopeId === singleSvcId),
-                                  );
+                                  const exists = existingRows.some((ev) => ev.key === key);
                                   stageChange({
                                     envKey,
-                                    scope: envDraft.scope,
+                                    scope: 'service',
                                     op: exists ? 'update' : 'create',
                                     key,
                                     value: envDraft.value,
                                     isSecret: envDraft.isSecret,
                                   });
-                                  setEnvDraft({ envKey, scope: envDraft.scope, key: '', value: '', isSecret: false });
+                                  setEnvDraft({ envKey, scope: 'service', key: '', value: '', isSecret: false });
                                 }}
                               >
                                 + Add Variable
@@ -1676,7 +1658,6 @@ export function App() {
                                         <table>
                                           <thead>
                                             <tr>
-                                              <th>Scope</th>
                                               <th>Operation</th>
                                               <th>Key</th>
                                               <th>Value</th>
@@ -1684,8 +1665,7 @@ export function App() {
                                           </thead>
                                           <tbody>
                                             {list.map((ch, idx) => (
-                                              <tr key={`${envKey}-${ch.scope}-${ch.key}-${idx}`}>
-                                                <td><span className="badge">{ch.scope}</span></td>
+                                              <tr key={`${envKey}-${ch.key}-${idx}`}>
                                                 <td>
                                                   <span className={`badge ${ch.op === 'delete' ? 'badge-danger' : ch.op === 'create' ? 'badge-success' : 'badge-primary'}`}>
                                                     {ch.op.toUpperCase()}

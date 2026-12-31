@@ -456,7 +456,22 @@ describe('fluxa-api end-to-end IDP flows', () => {
       body: JSON.stringify({ transitionKey: 'mark_released' }),
     });
     expect(released.status).toBe(200);
-    const releasedData = (await released.json()) as { release: { statusKey: string } };
+    const releasedData = (await released.json()) as {
+      release: {
+        statusKey: string;
+        deployments: Array<{ id: string; envKey: string; version: string; status: string }>;
+      };
+    };
     expect(releasedData.release.statusKey).toBe('released');
+    const stgRun = releasedData.release.deployments.find((d) => d.envKey === 'staging');
+    const prodRun = releasedData.release.deployments.find((d) => d.envKey === 'prod');
+    expect(stgRun?.status).toBe('succeeded');
+    expect(stgRun?.version).toBe('v1.4.0');
+    expect(prodRun?.status).toBe('succeeded');
+    expect(prodRun?.version).toBe('v1.4.0');
+    const prodSnap = (await (await app.request(`/api/deployments/${prodRun!.id}/snapshot`)).json()) as {
+      snapshot: { envVars: Array<{ key: string; value: string }> };
+    };
+    expect(prodSnap.snapshot.envVars.find((v) => v.key === 'LOG_LEVEL')?.value).toBe('error');
   });
 });

@@ -1826,10 +1826,11 @@ export function createApp(options?: CreateAppOptions) {
           const envScopedChanges = allChanges.filter((ch) => ch.envKey === targetEnv);
           const singleServiceId = releaseItems[0]?.serviceId ?? '';
           for (const ch of envScopedChanges) {
-            const scopeId = ch.scope === 'system' ? rel.systemId : singleServiceId;
-            if (!scopeId) continue;
+            if (!singleServiceId) continue;
+            const scope = 'service' as const;
+            const scopeId = singleServiceId;
             const existingIdx = store.state.envVars.findIndex(
-              (ev) => ev.scope === ch.scope && ev.scopeId === scopeId && ev.envKey === ch.envKey && ev.key === ch.key,
+              (ev) => ev.scope === scope && ev.scopeId === scopeId && ev.envKey === ch.envKey && ev.key === ch.key,
             );
             if (ch.op === 'delete') {
               if (existingIdx !== -1) {
@@ -1849,7 +1850,7 @@ export function createApp(options?: CreateAppOptions) {
               } else {
                 store.state.envVars.push({
                   id: crypto.randomUUID(),
-                  scope: ch.scope,
+                  scope,
                   scopeId,
                   envKey: ch.envKey,
                   key: ch.key,

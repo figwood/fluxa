@@ -44,6 +44,42 @@ interface EnvItem {
   runtimeConfigJson?: string;
 }
 
+type NotifyChannelType =
+  | 'slack'
+  | 'lark'
+  | 'dingtalk'
+  | 'wecom'
+  | 'teams'
+  | 'discord'
+  | 'telegram'
+  | 'webhook'
+  | 'email'
+  | 'pagerduty';
+
+const NOTIFY_CHANNEL_OPTIONS: Array<{ value: NotifyChannelType; label: string; placeholder: string }> = [
+  { value: 'slack', label: 'Slack', placeholder: 'e.g. #releases or https://hooks.slack.com/services/...' },
+  { value: 'lark', label: 'Lark / Feishu', placeholder: 'e.g. https://open.larksuite.com/open-apis/bot/v2/hook/...' },
+  { value: 'dingtalk', label: 'DingTalk', placeholder: 'e.g. https://oapi.dingtalk.com/robot/send?access_token=...' },
+  { value: 'wecom', label: 'WeCom', placeholder: 'e.g. https://qyapi.weixin.qq.com/cgi-bin/webhook/send?key=...' },
+  { value: 'teams', label: 'Microsoft Teams', placeholder: 'e.g. https://outlook.office.com/webhook/...' },
+  { value: 'discord', label: 'Discord', placeholder: 'e.g. https://discord.com/api/webhooks/...' },
+  { value: 'telegram', label: 'Telegram', placeholder: 'e.g. chat_id or bot_token:chat_id' },
+  { value: 'webhook', label: 'Webhook', placeholder: 'e.g. https://example.com/hooks/fluxa' },
+  { value: 'email', label: 'Email', placeholder: 'e.g. release-team@example.com, ops@example.com' },
+  { value: 'pagerduty', label: 'PagerDuty', placeholder: 'e.g. PagerDuty Events v2 routing key' },
+];
+
+interface NotifyGroupItem {
+  id: string;
+  name: string;
+  type: NotifyChannelType;
+  target: string;
+  description: string;
+  enabled: boolean;
+  createdAt: number;
+  updatedAt: number;
+}
+
 interface ServiceItem {
   id: string;
   systemId: string;
@@ -254,6 +290,7 @@ export function App() {
   const [releases, setReleases] = useState<ReleaseItem[]>([]);
   const [auditLogs, setAuditLogs] = useState<AuditLogItem[]>([]);
   const [roles, setRoles] = useState<RoleItem[]>([]);
+  const [notifyGroups, setNotifyGroups] = useState<NotifyGroupItem[]>([]);
   const [notifications, setNotifications] = useState<Array<{ id: string; title: string; body: string; createdAt: number }>>([]);
 
   // Forms & interactive states
@@ -267,19 +304,30 @@ export function App() {
     permissions: '',
   });
   const [showRoleModal, setShowRoleModal] = useState(false);
-  const [catalogSubTab, setCatalogSubTab] = useState<'systems' | 'services' | 'environments'>('systems');
+  const [catalogSubTab, setCatalogSubTab] = useState<'systems' | 'services' | 'environments' | 'notify_groups'>('systems');
   const [catalogSystemSearch, setCatalogSystemSearch] = useState('');
   const [catalogServiceSearch, setCatalogServiceSearch] = useState('');
   const [catalogServiceSystemFilter, setCatalogServiceSystemFilter] = useState('');
+  const [catalogNotifySearch, setCatalogNotifySearch] = useState('');
+  const [catalogNotifyTypeFilter, setCatalogNotifyTypeFilter] = useState('');
   const [showAddSystemModal, setShowAddSystemModal] = useState(false);
   const [showAddServiceModal, setShowAddServiceModal] = useState(false);
   const [showAddEnvModal, setShowAddEnvModal] = useState(false);
+  const [showNotifyGroupModal, setShowNotifyGroupModal] = useState(false);
   const [editingSystemId, setEditingSystemId] = useState<string | null>(null);
   const [editingServiceId, setEditingServiceId] = useState<string | null>(null);
   const [editingEnvId, setEditingEnvId] = useState<string | null>(null);
+  const [editingNotifyGroupId, setEditingNotifyGroupId] = useState<string | null>(null);
   const [newSys, setNewSys] = useState({ code: '', name: '', description: '', ownerEmail: 'lead@fluxa.dev', envKeys: ['staging', 'prod'] as string[], notifyGroupId: '' });
   const [newEnv, setNewEnv] = useState({ key: '', name: '', runtimeType: 'k8s' as 'k8s' | 'vm', requiresApproval: false, runtimeConfigJson: '{}' });
   const [newSvc, setNewSvc] = useState({ systemId: 'sys-payments', slug: '', name: '', repoProvider: 'github', repoRef: '' });
+  const [newNotifyGroup, setNewNotifyGroup] = useState<{
+    name: string;
+    type: NotifyChannelType;
+    target: string;
+    description: string;
+    enabled: boolean;
+  }>({ name: '', type: 'slack', target: '', description: '', enabled: true });
   const [tagsView, setTagsView] = useState<{ slug: string; tags: Array<{ name: string; commitSha: string }> } | null>(null);
 
   const [newRel, setNewRel] = useState({ systemId: 'sys-payments', workflowId: 'wf-golden-path', title: '', description: '', ccTo: '' });
@@ -379,7 +427,7 @@ export function App() {
 
   const refreshAll = useCallback(async (overrideRange?: '7d' | '30d') => {
     const activeRange = overrideRange ?? statsRange;
-    const [sum, sys, env, svc, ev, wf, rel, aud, rl, nt] = await Promise.all([
+    const [sum, sys, env, svc, ev, wf, rel, aud, rl, ng, nt] = await Promise.all([
       apiRequest<DashboardSummary>(`/api/dashboard/summary?range=${activeRange}`),
       apiRequest<{ systems: SystemItem[] }>('/api/systems'),
       apiRequest<{ environments: EnvItem[] }>('/api/environments'),
@@ -389,6 +437,7 @@ export function App() {
       apiRequest<{ releases: ReleaseItem[] }>('/api/releases'),
       apiRequest<{ auditLogs: AuditLogItem[] }>('/api/audit-logs?limit=50'),
       apiRequest<{ roles: RoleItem[] }>('/api/roles'),
+      apiRequest<{ notifyGroups: NotifyGroupItem[] }>('/api/notify-groups'),
       apiRequest<{ notifications: Array<{ id: string; title: string; body: string; createdAt: number }> }>('/api/notifications'),
     ]);
     setSummary(sum);
@@ -401,6 +450,7 @@ export function App() {
     setReleases(rel.releases);
     setAuditLogs(aud.auditLogs);
     setRoles(rl.roles);
+    setNotifyGroups(ng.notifyGroups);
     setNotifications(nt.notifications);
   }, [statsRange]);
 
@@ -575,6 +625,54 @@ export function App() {
       notify(`Service "${svc.slug}" deleted`);
     } catch (err) {
       notify(err instanceof Error ? err.message : 'Error deleting service', true);
+    }
+  }
+
+  async function handleSaveNotifyGroup(e: React.FormEvent) {
+    e.preventDefault();
+    try {
+      if (editingNotifyGroupId) {
+        await apiRequest(`/api/notify-groups/${editingNotifyGroupId}`, {
+          method: 'PATCH',
+          body: JSON.stringify(newNotifyGroup),
+        });
+        notify('Notify group updated');
+      } else {
+        await apiRequest('/api/notify-groups', {
+          method: 'POST',
+          body: JSON.stringify(newNotifyGroup),
+        });
+        notify('Notify group created');
+      }
+      setNewNotifyGroup({ name: '', type: 'slack', target: '', description: '', enabled: true });
+      setEditingNotifyGroupId(null);
+      setShowNotifyGroupModal(false);
+      await refreshAll();
+    } catch (err) {
+      notify(err instanceof Error ? err.message : 'Error saving notify group', true);
+    }
+  }
+
+  function handleEditNotifyGroup(group: NotifyGroupItem) {
+    setEditingNotifyGroupId(group.id);
+    setNewNotifyGroup({
+      name: group.name,
+      type: group.type,
+      target: group.target,
+      description: group.description ?? '',
+      enabled: Boolean(group.enabled),
+    });
+    setShowNotifyGroupModal(true);
+  }
+
+  async function handleDeleteNotifyGroup(group: NotifyGroupItem) {
+    if (!window.confirm(`Delete notify group "${group.name}"?`)) return;
+    try {
+      await apiRequest(`/api/notify-groups/${group.id}`, { method: 'DELETE' });
+      await refreshAll();
+      notify(`Notify group "${group.name}" deleted`);
+    } catch (err) {
+      notify(err instanceof Error ? err.message : 'Error deleting notify group', true);
     }
   }
 
@@ -1145,6 +1243,14 @@ export function App() {
                   >
                     Environments
                   </button>
+                  <button
+                    type="button"
+                    className={`btn btn-sm ${catalogSubTab === 'notify_groups' ? 'btn-primary' : ''}`}
+                    style={{ borderBottomLeftRadius: 0, borderBottomRightRadius: 0 }}
+                    onClick={() => setCatalogSubTab('notify_groups')}
+                  >
+                    Notify Groups
+                  </button>
                 </div>
 
                 {catalogSubTab === 'systems' && (
@@ -1208,7 +1314,19 @@ export function App() {
                                     {(sys.envKeys ?? []).map((ek) => <span key={ek} className="badge">{ek}</span>)}
                                   </div>
                                 </td>
-                                <td className="mono muted">{sys.notifyGroupId || '—'}</td>
+                                <td>
+                                  {(() => {
+                                    if (!sys.notifyGroupId) return <span className="muted">—</span>;
+                                    const ng = notifyGroups.find((g) => g.id === sys.notifyGroupId);
+                                    if (!ng) return <span className="mono muted">{sys.notifyGroupId}</span>;
+                                    return (
+                                      <div className="row" style={{ gap: 6 }}>
+                                        <span className="badge badge-primary">{ng.type}</span>
+                                        <span>{ng.name}</span>
+                                      </div>
+                                    );
+                                  })()}
+                                </td>
                                 <td>
                                   <button
                                     type="button"
@@ -1444,8 +1562,23 @@ export function App() {
                           <input className="input" type="email" value={newSys.ownerEmail} onChange={(e) => setNewSys({ ...newSys, ownerEmail: e.target.value })} required />
                         </div>
                         <div className="field">
-                          <label>Slack / Notify Group ID</label>
-                          <input className="input mono" placeholder="S07PAYMENTS" value={newSys.notifyGroupId} onChange={(e) => setNewSys({ ...newSys, notifyGroupId: e.target.value })} />
+                          <label>Notify Group</label>
+                          <select
+                            className="select"
+                            style={{ width: '100%' }}
+                            value={newSys.notifyGroupId}
+                            onChange={(e) => setNewSys({ ...newSys, notifyGroupId: e.target.value })}
+                          >
+                            <option value="">None</option>
+                            {notifyGroups.map((ng) => (
+                              <option key={ng.id} value={ng.id}>
+                                {ng.name} ({ng.type})
+                              </option>
+                            ))}
+                            {newSys.notifyGroupId && !notifyGroups.some((ng) => ng.id === newSys.notifyGroupId) && (
+                              <option value={newSys.notifyGroupId}>{newSys.notifyGroupId} (legacy)</option>
+                            )}
+                          </select>
                         </div>
                         <div className="field" style={{ gridColumn: '1 / -1' }}>
                           <label>Description</label>
@@ -1582,6 +1715,200 @@ export function App() {
                     </form>
                   </div>
                 )}
+
+                {catalogSubTab === 'notify_groups' && (() => {
+                  const ngQuery = catalogNotifySearch.trim().toLowerCase();
+                  const filteredNotifyGroups = notifyGroups.filter((ng) => {
+                    if (catalogNotifyTypeFilter && ng.type !== catalogNotifyTypeFilter) return false;
+                    if (!ngQuery) return true;
+                    return (
+                      ng.name.toLowerCase().includes(ngQuery) ||
+                      ng.type.toLowerCase().includes(ngQuery) ||
+                      ng.target.toLowerCase().includes(ngQuery) ||
+                      (ng.description ?? '').toLowerCase().includes(ngQuery)
+                    );
+                  });
+
+                  return (
+                    <div className="card">
+                      <div className="card-header" style={{ flexWrap: 'wrap', gap: 10 }}>
+                        <h2 className="card-title">Notify Groups</h2>
+                        <div className="row" style={{ gap: 8, flexWrap: 'wrap' }}>
+                          <select
+                            className="select"
+                            style={{ width: 170 }}
+                            value={catalogNotifyTypeFilter}
+                            onChange={(e) => setCatalogNotifyTypeFilter(e.target.value)}
+                          >
+                            <option value="">All Channels</option>
+                            {NOTIFY_CHANNEL_OPTIONS.map((opt) => (
+                              <option key={opt.value} value={opt.value}>
+                                {opt.label}
+                              </option>
+                            ))}
+                          </select>
+                          <input
+                            className="input"
+                            style={{ width: 240 }}
+                            placeholder="Search notify groups..."
+                            value={catalogNotifySearch}
+                            onChange={(e) => setCatalogNotifySearch(e.target.value)}
+                          />
+                          {(catalogNotifyTypeFilter || catalogNotifySearch) && (
+                            <button
+                              type="button"
+                              className="btn btn-sm"
+                              onClick={() => {
+                                setCatalogNotifyTypeFilter('');
+                                setCatalogNotifySearch('');
+                              }}
+                            >
+                              Clear
+                            </button>
+                          )}
+                          <button
+                            type="button"
+                            className="btn btn-primary"
+                            onClick={() => {
+                              setEditingNotifyGroupId(null);
+                              setNewNotifyGroup({ name: '', type: 'slack', target: '', description: '', enabled: true });
+                              setShowNotifyGroupModal(true);
+                            }}
+                          >
+                            + Add Notify Group
+                          </button>
+                        </div>
+                      </div>
+                      <div className="table-wrap">
+                        <table>
+                          <thead>
+                            <tr>
+                              <th>Name</th>
+                              <th>Type</th>
+                              <th>Target</th>
+                              <th>Status</th>
+                              <th style={{ width: 150 }}>Actions</th>
+                            </tr>
+                          </thead>
+                          <tbody>
+                            {filteredNotifyGroups.length === 0 ? (
+                              <tr>
+                                <td colSpan={5} className="muted" style={{ textAlign: 'center', padding: 24 }}>
+                                  No notify groups match your filters.
+                                </td>
+                              </tr>
+                            ) : (
+                              filteredNotifyGroups.map((ng) => {
+                                const typeMeta = NOTIFY_CHANNEL_OPTIONS.find((o) => o.value === ng.type);
+                                return (
+                                  <tr key={ng.id}>
+                                    <td>
+                                      <strong>{ng.name}</strong>
+                                      {ng.description && <div className="muted">{ng.description}</div>}
+                                    </td>
+                                    <td>
+                                      <span className="badge badge-primary">{typeMeta?.label ?? ng.type}</span>
+                                    </td>
+                                    <td className="mono muted">{ng.target}</td>
+                                    <td>
+                                      <span className={`badge ${ng.enabled ? 'badge-success' : ''}`}>
+                                        {ng.enabled ? 'Enabled' : 'Disabled'}
+                                      </span>
+                                    </td>
+                                    <td>
+                                      <div className="row" style={{ gap: 6 }}>
+                                        <button type="button" className="btn btn-sm" onClick={() => handleEditNotifyGroup(ng)}>
+                                          Edit
+                                        </button>
+                                        <button type="button" className="btn btn-sm btn-danger" onClick={() => handleDeleteNotifyGroup(ng)}>
+                                          Delete
+                                        </button>
+                                      </div>
+                                    </td>
+                                  </tr>
+                                );
+                              })
+                            )}
+                          </tbody>
+                        </table>
+                      </div>
+                    </div>
+                  );
+                })()}
+
+                {showNotifyGroupModal && (() => {
+                  const selectedMeta = NOTIFY_CHANNEL_OPTIONS.find((o) => o.value === newNotifyGroup.type);
+                  return (
+                    <div className="modal-backdrop" onClick={() => { setShowNotifyGroupModal(false); setEditingNotifyGroupId(null); }}>
+                      <form className="modal" onClick={(e) => e.stopPropagation()} onSubmit={handleSaveNotifyGroup}>
+                        <div className="modal-header">
+                          <h3 className="modal-title">{editingNotifyGroupId ? 'Edit Notify Group' : 'Add Notify Group'}</h3>
+                          <button type="button" className="btn btn-sm" onClick={() => { setShowNotifyGroupModal(false); setEditingNotifyGroupId(null); }}>Close</button>
+                        </div>
+                        <div className="form-grid" style={{ display: 'grid', gridTemplateColumns: 'repeat(2, minmax(0, 1fr))', gap: 12 }}>
+                          <div className="field">
+                            <label>Name</label>
+                            <input
+                              className="input"
+                              placeholder="e.g. Payments Releases"
+                              value={newNotifyGroup.name}
+                              onChange={(e) => setNewNotifyGroup({ ...newNotifyGroup, name: e.target.value })}
+                              required
+                            />
+                          </div>
+                          <div className="field">
+                            <label>Channel Type</label>
+                            <select
+                              className="select"
+                              style={{ width: '100%' }}
+                              value={newNotifyGroup.type}
+                              onChange={(e) => setNewNotifyGroup({ ...newNotifyGroup, type: e.target.value as NotifyChannelType })}
+                            >
+                              {NOTIFY_CHANNEL_OPTIONS.map((opt) => (
+                                <option key={opt.value} value={opt.value}>
+                                  {opt.label}
+                                </option>
+                              ))}
+                            </select>
+                          </div>
+                          <div className="field" style={{ gridColumn: '1 / -1' }}>
+                            <label>Target (Webhook URL / Channel ID / Recipients)</label>
+                            <input
+                              className="input mono"
+                              placeholder={selectedMeta?.placeholder ?? 'Target endpoint or recipient list'}
+                              value={newNotifyGroup.target}
+                              onChange={(e) => setNewNotifyGroup({ ...newNotifyGroup, target: e.target.value })}
+                              required
+                            />
+                          </div>
+                          <div className="field" style={{ gridColumn: '1 / -1' }}>
+                            <label>Description</label>
+                            <input
+                              className="input"
+                              placeholder="Brief description of when this group is notified"
+                              value={newNotifyGroup.description}
+                              onChange={(e) => setNewNotifyGroup({ ...newNotifyGroup, description: e.target.value })}
+                            />
+                          </div>
+                          <div className="field" style={{ gridColumn: '1 / -1' }}>
+                            <label className="row" style={{ cursor: 'pointer' }}>
+                              <input
+                                type="checkbox"
+                                checked={newNotifyGroup.enabled}
+                                onChange={(e) => setNewNotifyGroup({ ...newNotifyGroup, enabled: e.target.checked })}
+                              />
+                              <span>Enabled</span>
+                            </label>
+                          </div>
+                        </div>
+                        <div className="modal-footer" style={{ display: 'flex', justifyContent: 'flex-end', gap: 8, marginTop: 16 }}>
+                          <button type="button" className="btn" onClick={() => { setShowNotifyGroupModal(false); setEditingNotifyGroupId(null); }}>Cancel</button>
+                          <button type="submit" className="btn btn-primary">{editingNotifyGroupId ? 'Save Changes' : 'Add Notify Group'}</button>
+                        </div>
+                      </form>
+                    </div>
+                  );
+                })()}
 
                 {tagsView && (
                   <div className="modal-backdrop" onClick={() => setTagsView(null)}>

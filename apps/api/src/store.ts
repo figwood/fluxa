@@ -183,6 +183,17 @@ export interface StoredIntegration {
   createdAt: number;
 }
 
+export interface StoredNotifyGroup {
+  id: string;
+  name: string;
+  type: 'slack' | 'lark' | 'dingtalk' | 'wecom' | 'teams' | 'discord' | 'telegram' | 'webhook' | 'email' | 'pagerduty';
+  target: string;
+  description: string;
+  enabled: boolean;
+  createdAt: number;
+  updatedAt: number;
+}
+
 export interface StoredNotification {
   id: string;
   title: string;
@@ -210,6 +221,7 @@ export interface FluxaDatabaseState {
   deploymentRuns: StoredDeploymentRun[];
   auditLogs: StoredAuditLog[];
   integrations: StoredIntegration[];
+  notifyGroups: StoredNotifyGroup[];
   notifications: StoredNotification[];
   artifacts: Record<string, string>;
   releaseCounter: number;
@@ -239,6 +251,7 @@ export function createEmptyState(): FluxaDatabaseState {
     deploymentRuns: [],
     auditLogs: [],
     integrations: [],
+    notifyGroups: [],
     notifications: [],
     artifacts: {},
     releaseCounter: 102,

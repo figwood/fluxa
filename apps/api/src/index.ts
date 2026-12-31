@@ -4,6 +4,7 @@ import {
   checkPermission,
   createEnvironmentSchema,
   createIntegrationSchema,
+  createNotifyGroupSchema,
   createReleaseSchema,
   createRoleSchema,
   createServiceSchema,
@@ -21,6 +22,7 @@ import {
   transitionReleaseSchema,
   updateEnvironmentSchema,
   updateIntegrationSchema,
+  updateNotifyGroupSchema,
   updateReleaseSchema,
   updateRoleSchema,
   updateServiceSchema,
@@ -130,6 +132,37 @@ export function createApp(options?: CreateAppOptions) {
           lastD1Version = fresh.updatedAt;
         }
       }
+    }
+
+    // Ensure notifyGroups array exists and seed default groups matching existing systems
+    if (!Array.isArray(store.state.notifyGroups)) {
+      store.state.notifyGroups = [];
+    }
+    if (store.state.notifyGroups.length === 0) {
+      const nowTs = Date.now();
+      store.state.notifyGroups.push(
+        {
+          id: 'S07PAYMENTS',
+          name: 'Payments Releases',
+          type: 'slack',
+          target: '#payments-releases (S07PAYMENTS)',
+          description: 'Payments platform release and rollback notifications',
+          enabled: true,
+          createdAt: nowTs,
+          updatedAt: nowTs,
+        },
+        {
+          id: 'S07EDGEGW',
+          name: 'Edge Gateway Alerts',
+          type: 'slack',
+          target: '#edge-gateway (S07EDGEGW)',
+          description: 'Edge gateway deployment alerts',
+          enabled: true,
+          createdAt: nowTs,
+          updatedAt: nowTs,
+        },
+      );
+      await store.persist();
     }
 
     // Ensure new built-in wf-env-vars workflow (with conflict_check & conflict) exists even on previously seeded D1 app_state
@@ -878,6 +911,87 @@ export function createApp(options?: CreateAppOptions) {
     });
     await store.persist();
     return c.json({ ok: true, id: env.id });
+  });
+
+  // -------------------------------------------------------------------------
+  // Notify Groups
+  // -------------------------------------------------------------------------
+
+  app.get('/api/notify-groups', (c) => {
+    const groups = [...(c.get('store').state.notifyGroups ?? [])].sort((a, b) => a.name.localeCompare(b.name));
+    return c.json({ notifyGroups: groups });
+  });
+
+  app.post('/api/notify-groups', async (c) => {
+    const actor = requireActor(c);
+    if (!actor) return c.json({ error: 'Unauthorized' }, 401);
+    const store = c.get('store');
+    const parsed = createNotifyGroupSchema.safeParse(await c.req.json());
+    if (!parsed.success) return c.json({ error: 'Invalid payload', issues: parsed.error.issues }, 400);
+    const nowTs = Date.now();
+    const group = {
+      id: `ng-${crypto.randomUUID().slice(0, 8)}`,
+      ...parsed.data,
+      createdAt: nowTs,
+      updatedAt: nowTs,
+    };
+    store.state.notifyGroups.push(group);
+    store.recordAudit({
+      entityType: 'notify_group',
+      entityId: group.id,
+      action: 'notify_group:create',
+      actorEmail: actor.email,
+      beforeJson: null,
+      afterJson: JSON.stringify(group),
+    });
+    await store.persist();
+    return c.json(group, 201);
+  });
+
+  app.patch('/api/notify-groups/:id', async (c) => {
+    const actor = requireActor(c);
+    if (!actor) return c.json({ error: 'Unauthorized' }, 401);
+    const store = c.get('store');
+    const group = store.state.notifyGroups.find((g) => g.id === c.req.param('id'));
+    if (!group) return c.json({ error: 'Notify group not found' }, 404);
+    const parsed = updateNotifyGroupSchema.safeParse(await c.req.json());
+    if (!parsed.success) return c.json({ error: 'Invalid payload', issues: parsed.error.issues }, 400);
+    const before = { ...group };
+    Object.assign(group, parsed.data, { updatedAt: Date.now() });
+    store.recordAudit({
+      entityType: 'notify_group',
+      entityId: group.id,
+      action: 'notify_group:update',
+      actorEmail: actor.email,
+      beforeJson: JSON.stringify(before),
+      afterJson: JSON.stringify(group),
+    });
+    await store.persist();
+    return c.json(group);
+  });
+
+  app.delete('/api/notify-groups/:id', async (c) => {
+    const actor = requireActor(c);
+    if (!actor) return c.json({ error: 'Unauthorized' }, 401);
+    const store = c.get('store');
+    const id = c.req.param('id');
+    const idx = store.state.notifyGroups.findIndex((g) => g.id === id);
+    if (idx === -1) return c.json({ error: 'Notify group not found' }, 404);
+    const group = store.state.notifyGroups[idx]!;
+    if (store.state.systems.some((s) => s.notifyGroupId === group.id)) {
+      return c.json({ error: `Notify group "${group.name}" is referenced by one or more systems` }, 409);
+    }
+    store.state.notifyGroups.splice(idx, 1);
+    store.recordAudit({
+      entityType: 'notify_group',
+      entityId: group.id,
+      action: 'notify_group:delete',
+      actorEmail: actor.email,
+      beforeJson: JSON.stringify(group),
+      afterJson: null,
+    });
+    await store.persist();
+    return c.json({ ok: true, id: group.id });
   });
 
   // -------------------------------------------------------------------------

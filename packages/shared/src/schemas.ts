@@ -65,6 +65,31 @@ export const addSystemMemberSchema = z.object({
   roleId: z.string().min(1),
 });
 
+export const NOTIFY_CHANNEL_TYPES = [
+  'slack',
+  'lark',
+  'dingtalk',
+  'wecom',
+  'teams',
+  'discord',
+  'telegram',
+  'webhook',
+  'email',
+  'pagerduty',
+] as const;
+
+export const notifyChannelTypeSchema = z.enum(NOTIFY_CHANNEL_TYPES);
+
+export const createNotifyGroupSchema = z.object({
+  name: z.string().min(1).max(100),
+  type: notifyChannelTypeSchema,
+  target: z.string().min(1).max(500),
+  description: z.string().max(500).default(''),
+  enabled: z.boolean().default(true),
+});
+
+export const updateNotifyGroupSchema = createNotifyGroupSchema.partial();
+
 export const createServiceSchema = z.object({
   systemId: z.string().min(1),
   slug: z

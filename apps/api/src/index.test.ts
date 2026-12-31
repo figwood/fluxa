@@ -145,7 +145,7 @@ describe('fluxa-api end-to-end IDP flows', () => {
     expect(created.items[0]).toHaveProperty('prodPrevVersion');
     expect(created.history.some((h) => h.action === 'release:create')).toBe(true);
 
-    // Dev clicks Start -> conflict detection passes and auto-advances to staging_deploying
+    // Dev clicks Start -> conflict check passes -> staging deploy succeeds -> auto-advances to qa_review
     const startStep = await app.request(`/api/releases/${created.id}/transition`, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${devToken}` },
@@ -153,15 +153,7 @@ describe('fluxa-api end-to-end IDP flows', () => {
     });
     expect(startStep.status).toBe(200);
     const startData = (await startStep.json()) as { release: { statusKey: string } };
-    expect(startData.release.statusKey).toBe('staging_deploying');
-
-    // Dev submits for QA
-    const submitQa = await app.request(`/api/releases/${created.id}/transition`, {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${devToken}` },
-      body: JSON.stringify({ transitionKey: 'submit_qa' }),
-    });
-    expect(submitQa.status).toBe(200);
+    expect(startData.release.statusKey).toBe('qa_review');
 
     // Dev cannot QA approve
     const devQaApprove = await app.request(`/api/releases/${created.id}/transition`, {
@@ -447,7 +439,7 @@ describe('fluxa-api end-to-end IDP flows', () => {
     const rel = (await createdRes.json()) as { id: string; envChanges: unknown[] };
     expect(rel.envChanges.length).toBe(2);
 
-    // Start -> conflict detection passes, auto-advances to staging_deploying and applies staging FEATURE_FLAG_X
+    // Start -> conflict check passes -> staging deploy succeeds -> applies staging FEATURE_FLAG_X -> auto-advances to qa_review
     const startRes = await app.request(`/api/releases/${rel.id}/transition`, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${devToken}` },
@@ -455,19 +447,13 @@ describe('fluxa-api end-to-end IDP flows', () => {
     });
     expect(startRes.status).toBe(200);
     const startData = (await startRes.json()) as { release: { statusKey: string } };
-    expect(startData.release.statusKey).toBe('staging_deploying');
+    expect(startData.release.statusKey).toBe('qa_review');
 
     const stgEnvRes = await app.request('/api/services/svc-ledger-worker/resolved-env?envKey=staging');
     const stgEnv = (await stgEnvRes.json()) as { vars: Array<{ key: string; value: string }> };
     expect(stgEnv.vars.find((v) => v.key === 'FEATURE_FLAG_X')?.value).toBe('true');
 
-    // Submit QA -> QA Approve -> Lead Approve -> Deploy Prod -> Mark Released
-    expect((await app.request(`/api/releases/${rel.id}/transition`, {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${devToken}` },
-      body: JSON.stringify({ transitionKey: 'submit_qa' }),
-    })).status).toBe(200);
-
+    // QA Approve -> Lead Approve -> Deploy Prod (auto-advances to released)
     expect((await app.request(`/api/releases/${rel.id}/transition`, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${qaToken}` },
@@ -480,29 +466,24 @@ describe('fluxa-api end-to-end IDP flows', () => {
       body: JSON.stringify({ transitionKey: 'approve' }),
     })).status).toBe(200);
 
-    expect((await app.request(`/api/releases/${rel.id}/transition`, {
+    const deployProdRes = await app.request(`/api/releases/${rel.id}/transition`, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${leadToken}` },
       body: JSON.stringify({ transitionKey: 'deploy' }),
-    })).status).toBe(200);
-
-    const prodEnvRes = await app.request('/api/services/svc-ledger-worker/resolved-env?envKey=prod');
-    const prodEnv = (await prodEnvRes.json()) as { vars: Array<{ key: string; value: string }> };
-    expect(prodEnv.vars.find((v) => v.key === 'LOG_LEVEL')?.value).toBe('error');
-
-    const released = await app.request(`/api/releases/${rel.id}/transition`, {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${leadToken}` },
-      body: JSON.stringify({ transitionKey: 'mark_released' }),
     });
-    expect(released.status).toBe(200);
-    const releasedData = (await released.json()) as {
+    expect(deployProdRes.status).toBe(200);
+    const releasedData = (await deployProdRes.json()) as {
       release: {
         statusKey: string;
         deployments: Array<{ id: string; envKey: string; version: string; status: string }>;
       };
     };
     expect(releasedData.release.statusKey).toBe('released');
+
+    const prodEnvRes = await app.request('/api/services/svc-ledger-worker/resolved-env?envKey=prod');
+    const prodEnv = (await prodEnvRes.json()) as { vars: Array<{ key: string; value: string }> };
+    expect(prodEnv.vars.find((v) => v.key === 'LOG_LEVEL')?.value).toBe('error');
+
     const stgRun = releasedData.release.deployments.find((d) => d.envKey === 'staging');
     const prodRun = releasedData.release.deployments.find((d) => d.envKey === 'prod');
     expect(stgRun?.status).toBe('succeeded');
@@ -595,6 +576,6 @@ describe('fluxa-api end-to-end IDP flows', () => {
     });
     expect(laterStart.status).toBe(200);
     const laterData = (await laterStart.json()) as { release: { statusKey: string } };
-    expect(laterData.release.statusKey).toBe('staging_deploying');
+    expect(laterData.release.statusKey).toBe('qa_review');
   });
 });

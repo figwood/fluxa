@@ -1945,6 +1945,7 @@ export function App() {
                       <option value="rolled_back">rolled_back</option>
                       <option value="rejected">rejected</option>
                       <option value="terminated">terminated</option>
+                      <option value="failed">failed</option>
                     </select>
                   </div>
                   <button

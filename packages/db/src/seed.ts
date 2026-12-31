@@ -455,6 +455,8 @@ export function createSeedData(now = Date.now()) {
     { id: 'ws-ev-rolled-back', workflowId: 'wf-env-vars', statusKey: 'rolled_back', name: 'Rolled Back', category: 'failed', onEnterActionsJson: JSON.stringify([{ type: 'rollback', env: 'prod' }]), posX: 330, posY: 832 },
     { id: 'ws-terminated', workflowId: 'wf-golden-path', statusKey: 'terminated', name: 'Terminated', category: 'failed', onEnterActionsJson: '[]', posX: 330, posY: 0 },
     { id: 'ws-ev-terminated', workflowId: 'wf-env-vars', statusKey: 'terminated', name: 'Terminated', category: 'failed', onEnterActionsJson: '[]', posX: 330, posY: 0 },
+    { id: 'ws-failed', workflowId: 'wf-golden-path', statusKey: 'failed', name: 'Deploy Failed', category: 'failed', onEnterActionsJson: '[]', posX: 330, posY: 256 },
+    { id: 'ws-ev-failed', workflowId: 'wf-env-vars', statusKey: 'failed', name: 'Deploy Failed', category: 'failed', onEnterActionsJson: '[]', posX: 330, posY: 256 },
   ];
 
   const workflowTransitions: SeedWorkflowTransition[] = [

@@ -173,6 +173,19 @@ export function createApp(options?: CreateAppOptions) {
         });
         workflowUpdated = true;
       }
+      if (!store.state.workflowStatuses.some((s) => s.workflowId === wf.id && s.statusKey === 'failed')) {
+        store.state.workflowStatuses.push({
+          id: `ws-${wf.id}-failed`,
+          workflowId: wf.id,
+          statusKey: 'failed',
+          name: 'Deploy Failed',
+          category: 'failed',
+          onEnterActionsJson: '[]',
+          posX: 330,
+          posY: 256,
+        });
+        workflowUpdated = true;
+      }
       if (!store.state.workflowTransitions.some((t) => t.workflowId === wf.id && t.transitionKey === 'terminate')) {
         store.state.workflowTransitions.push({
           id: `wt-${wf.id}-terminate`,
@@ -191,6 +204,11 @@ export function createApp(options?: CreateAppOptions) {
       const cfg = normalizeConflictConfig(safeJsonParse<Partial<ConflictCheckConfig>>(wf.conflictRulesJson, {}));
       if (!cfg.terminalStatuses.includes('terminated')) {
         cfg.terminalStatuses = [...cfg.terminalStatuses, 'terminated'];
+        wf.conflictRulesJson = JSON.stringify(cfg);
+        workflowUpdated = true;
+      }
+      if (!cfg.terminalStatuses.includes('failed')) {
+        cfg.terminalStatuses = [...cfg.terminalStatuses, 'failed'];
         wf.conflictRulesJson = JSON.stringify(cfg);
         workflowUpdated = true;
       }
@@ -1972,10 +1990,70 @@ export function createApp(options?: CreateAppOptions) {
             }
           }
         }
+        let allDeploySucceeded = true;
         for (const item of releaseItems) {
-          await executeItemDeploy(store, rel.id, item.serviceId, targetEnv, item.targetVersion, actor.email, false);
+          try {
+            const deployResult = await executeItemDeploy(
+              store,
+              rel.id,
+              item.serviceId,
+              targetEnv,
+              item.targetVersion,
+              actor.email,
+              false,
+            );
+            if (deployResult.run.status !== 'succeeded') {
+              allDeploySucceeded = false;
+            }
+          } catch (err) {
+            allDeploySucceeded = false;
+            executedActions.push(`deploy:error:${err instanceof Error ? err.message : 'unknown'}`);
+          }
         }
-        executedActions.push('deploy');
+        executedActions.push(allDeploySucceeded ? 'deploy:succeeded' : 'deploy:failed');
+
+        if (allDeploySucceeded) {
+          const skipTargets = new Set(['failed', 'rolled_back', 'rejected', 'terminated', 'conflict']);
+          const nextAfterDeploy = store.state.workflowTransitions
+            .filter((t) => t.workflowId === rel.workflowId)
+            .filter((t) =>
+              t.fromStatusKey
+                .split(',')
+                .map((s) => s.trim())
+                .includes(rel.statusKey),
+            )
+            .filter((t) => !skipTargets.has(t.toStatusKey) && t.transitionKey !== 'terminate' && t.transitionKey !== 'rollback')
+            .sort((a, b) => a.displayOrder - b.displayOrder)[0];
+
+          if (nextAfterDeploy) {
+            rel.statusKey = nextAfterDeploy.toStatusKey;
+            rel.updatedAt = Date.now();
+            executedActions.push(`auto_transition:${nextAfterDeploy.transitionKey}`);
+            const postStatus = store.state.workflowStatuses.find(
+              (s) => s.workflowId === rel.workflowId && s.statusKey === rel.statusKey,
+            );
+            const postEnterActions = safeJsonParse<RuleAction[]>(postStatus?.onEnterActionsJson, []);
+            for (const postAction of postEnterActions) {
+              if (postAction.type === 'notify') {
+                await dispatchNotification(
+                  store,
+                  `[${rel.releaseKey}] ${nextAfterDeploy.name}`,
+                  `${rel.title} moved to ${rel.statusKey} after ${targetEnv} deploy succeeded. ${postAction.template}`,
+                  postAction.recipients,
+                  postAction.channel,
+                );
+                executedActions.push(`notify:${postAction.channel}`);
+              }
+            }
+          }
+        } else {
+          const hasFailedStatus = store.state.workflowStatuses.some(
+            (s) => s.workflowId === rel.workflowId && s.statusKey === 'failed',
+          );
+          rel.statusKey = hasFailedStatus ? 'failed' : 'rolled_back';
+          rel.updatedAt = Date.now();
+          executedActions.push(`auto_transition:${rel.statusKey}`);
+        }
       } else if (action.type === 'rollback' && !didRollback) {
         didRollback = true;
         for (const item of releaseItems) {

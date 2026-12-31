@@ -1353,7 +1353,7 @@ export function App() {
 
                     <div style={{ display: 'flex', flexDirection: 'column', gap: 16 }}>
                       <div className="card">
-                        <h3 className="card-title" style={{ marginBottom: 10 }}>Workflow Actions</h3>
+                        <h3 className="card-title" style={{ marginBottom: 10 }}>Operations</h3>
                         <div
                           className="jira-status-dd"
                           onKeyDown={(e) => {
@@ -1394,7 +1394,7 @@ export function App() {
                                         onClick={() => handleTransition(selectedRelease.id, tr.transitionKey)}
                                       >
                                         <span className="jira-status-item-label">{tr.name}</span>
-                                        <span className="jira-status-item-target">{tr.toStatusKey}</span>
+                                        <span className="jira-status-item-target">→ {tr.toStatusKey}</span>
                                       </button>
                                     );
                                   })
@@ -1459,7 +1459,8 @@ export function App() {
                           )}
                         </div>
 
-                        {selectedRelease.conflictCheck && (
+                        {selectedRelease.conflictCheck &&
+                          (selectedRelease.statusKey === 'conflict' || selectedRelease.statusKey === 'conflict_check') && (
                           <div
                             style={{
                               marginTop: 12,

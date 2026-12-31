@@ -1392,7 +1392,10 @@ export function createApp(options?: CreateAppOptions) {
         };
       });
     const deployments = state.deploymentRuns.filter((d) => d.releaseId === release.id);
-    const conflictCheck = runReleaseConflictCheck(store, release);
+    const conflictCheck =
+      release.statusKey === 'conflict_check' || release.statusKey === 'conflict'
+        ? runReleaseConflictCheck(store, release)
+        : null;
     const history = buildReleaseHistory(store, release.id);
 
     const transitions = state.workflowTransitions

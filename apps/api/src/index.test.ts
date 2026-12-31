@@ -286,9 +286,8 @@ describe('fluxa-api end-to-end IDP flows', () => {
       }),
     });
     expect(lowVer.status).toBe(201);
-    const lowRel = (await lowVer.json()) as { id: string; conflictCheck: { passed: boolean; issues: Array<{ rule: string }> } };
-    expect(lowRel.conflictCheck.passed).toBe(false);
-    expect(lowRel.conflictCheck.issues.some((i) => i.rule === 'version_downgrade')).toBe(true);
+    const lowRel = (await lowVer.json()) as { id: string; conflictCheck: { passed: boolean; issues: Array<{ rule: string }> } | null };
+    expect(lowRel.conflictCheck).toBeNull();
 
     // Start -> conflict check runs and auto-transitions to 'conflict' status on failure
     const toCheck = await app.request(`/api/releases/${lowRel.id}/transition`, {
@@ -297,8 +296,12 @@ describe('fluxa-api end-to-end IDP flows', () => {
       body: JSON.stringify({ transitionKey: 'start' }),
     });
     expect(toCheck.status).toBe(200);
-    const toCheckData = (await toCheck.json()) as { release: { statusKey: string } };
+    const toCheckData = (await toCheck.json()) as {
+      release: { statusKey: string; conflictCheck: { passed: boolean; issues: Array<{ rule: string }> } };
+    };
     expect(toCheckData.release.statusKey).toBe('conflict');
+    expect(toCheckData.release.conflictCheck.passed).toBe(false);
+    expect(toCheckData.release.conflictCheck.issues.some((i) => i.rule === 'version_downgrade')).toBe(true);
 
     // Re-check conflicts while still downgraded -> remains in 'conflict'
     const recheck = await app.request(`/api/releases/${lowRel.id}/transition`, {
@@ -329,7 +332,7 @@ describe('fluxa-api end-to-end IDP flows', () => {
     expect(patched.ccTo).toBe('ops@fluxa.dev, qa@fluxa.dev');
     expect(patched.history.some((h) => h.action === 'release:update')).toBe(true);
 
-    // 3. Earlier pending release conflict on same service
+    // 3. Earlier pending release conflict on same service (detected when clicking Start)
     const second = await app.request('/api/releases', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${devToken}` },
@@ -343,8 +346,20 @@ describe('fluxa-api end-to-end IDP flows', () => {
       }),
     });
     expect(second.status).toBe(201);
-    const secondRel = (await second.json()) as { conflictCheck: { passed: boolean; issues: Array<{ rule: string }> } };
-    expect(secondRel.conflictCheck.passed).toBe(false);
-    expect(secondRel.conflictCheck.issues.some((i) => i.rule === 'earlier_pending_release')).toBe(true);
+    const secondDraft = (await second.json()) as { id: string; conflictCheck: unknown };
+    expect(secondDraft.conflictCheck).toBeNull();
+
+    const secondStart = await app.request(`/api/releases/${secondDraft.id}/transition`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${devToken}` },
+      body: JSON.stringify({ transitionKey: 'start' }),
+    });
+    expect(secondStart.status).toBe(200);
+    const secondStartData = (await secondStart.json()) as {
+      release: { statusKey: string; conflictCheck: { passed: boolean; issues: Array<{ rule: string }> } };
+    };
+    expect(secondStartData.release.statusKey).toBe('conflict');
+    expect(secondStartData.release.conflictCheck.passed).toBe(false);
+    expect(secondStartData.release.conflictCheck.issues.some((i) => i.rule === 'earlier_pending_release')).toBe(true);
   });
 });

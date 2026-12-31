@@ -385,9 +385,9 @@ export function SetupWizard({ needsAdmin, onNotify, onComplete, onAdminCreated, 
   const selectedNgMeta = NOTIFY_CHANNEL_OPTIONS.find((o) => o.value === ngForm.type);
 
   return (
-    <div style={{ minHeight: '100vh', background: 'var(--bg)', padding: '32px 16px' }}>
-      <div style={{ maxWidth: 920, margin: '0 auto' }}>
-        <div className="row" style={{ gap: 12, marginBottom: 20, justifyContent: 'center' }}>
+    <div style={{ minHeight: '100vh', background: 'var(--bg)', padding: '24px 28px', width: '100%', boxSizing: 'border-box' }}>
+      <div style={{ width: '100%' }}>
+        <div className="row" style={{ gap: 12, marginBottom: 20 }}>
           <img src="/fluxa-icon.jpg" alt="Fluxa" style={{ width: 36, height: 36, borderRadius: 10, objectFit: 'cover' }} />
           <div>
             <h1 style={{ margin: 0, fontSize: 22 }}>Fluxa Initial Setup</h1>

@@ -465,6 +465,11 @@ export function App() {
       errors.push(`Duplicate service(s) in the same release: ${duplicateSlugs.join(', ')}. Each service can only be included once.`);
     }
 
+    // Environment Variables Release must include at least one create/update/delete change
+    if (newRel.workflowId === 'wf-env-vars' && stagedEnvChanges.length === 0) {
+      errors.push('Environment Variables Release must include at least one variable change (create, update, or delete).');
+    }
+
     // Future required-field / ticket-validity checks can be added below
 
     return errors;

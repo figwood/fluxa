@@ -388,7 +388,53 @@ describe('fluxa-api end-to-end IDP flows', () => {
     });
     expect(multiSvc.status).toBe(400);
 
-    // Create single-service env vars release with staging create and prod update
+    // Rejects empty envChanges on wf-env-vars
+    const emptyChanges = await app.request('/api/releases', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${devToken}` },
+      body: JSON.stringify({
+        systemId: 'sys-payments',
+        workflowId: 'wf-env-vars',
+        envKey: 'prod',
+        title: 'Should fail empty env changes',
+        description: '',
+        services: [{ serviceId: 'svc-ledger-worker', targetVersion: 'v1.4.0' }],
+        envChanges: [],
+      }),
+    });
+    expect(emptyChanges.status).toBe(400);
+
+    // Cross-workflow conflict: svc-checkout-api has earlier pending wf-golden-path release (REL-101)
+    const conflictRes = await app.request('/api/releases', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${devToken}` },
+      body: JSON.stringify({
+        systemId: 'sys-payments',
+        workflowId: 'wf-env-vars',
+        envKey: 'prod',
+        title: 'Env vars blocked by REL-101',
+        description: '',
+        services: [{ serviceId: 'svc-checkout-api', targetVersion: 'v1.4.0' }],
+        envChanges: [
+          { envKey: 'staging', scope: 'service', op: 'create', key: 'FLAG_BLOCKED', value: '1', isSecret: false },
+        ],
+      }),
+    });
+    expect(conflictRes.status).toBe(201);
+    const conflictRel = (await conflictRes.json()) as { id: string };
+    const conflictStart = await app.request(`/api/releases/${conflictRel.id}/transition`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${devToken}` },
+      body: JSON.stringify({ transitionKey: 'start' }),
+    });
+    expect(conflictStart.status).toBe(200);
+    const conflictStartData = (await conflictStart.json()) as {
+      release: { statusKey: string; conflictCheck: { passed: boolean; issues: Array<{ rule: string }> } };
+    };
+    expect(conflictStartData.release.statusKey).toBe('conflict');
+    expect(conflictStartData.release.conflictCheck.issues.some((i) => i.rule === 'earlier_pending_release')).toBe(true);
+
+    // Create single-service env vars release on svc-ledger-worker (no earlier pending release)
     const createdRes = await app.request('/api/releases', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${devToken}` },
@@ -396,9 +442,9 @@ describe('fluxa-api end-to-end IDP flows', () => {
         systemId: 'sys-payments',
         workflowId: 'wf-env-vars',
         envKey: 'prod',
-        title: 'Env vars update for checkout-api',
+        title: 'Env vars update for ledger-worker',
         description: 'Add staging flag and update prod LOG_LEVEL',
-        services: [{ serviceId: 'svc-checkout-api', targetVersion: 'v1.4.0' }],
+        services: [{ serviceId: 'svc-ledger-worker', targetVersion: 'v1.4.0' }],
         envChanges: [
           { envKey: 'staging', scope: 'service', op: 'create', key: 'FEATURE_FLAG_X', value: 'true', isSecret: false },
           { envKey: 'prod', scope: 'service', op: 'update', key: 'LOG_LEVEL', value: 'error', isSecret: false },
@@ -409,6 +455,16 @@ describe('fluxa-api end-to-end IDP flows', () => {
     const rel = (await createdRes.json()) as { id: string; envChanges: unknown[] };
     expect(rel.envChanges.length).toBe(2);
 
+    // Start -> conflict_check passes
+    const startRes = await app.request(`/api/releases/${rel.id}/transition`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${devToken}` },
+      body: JSON.stringify({ transitionKey: 'start' }),
+    });
+    expect(startRes.status).toBe(200);
+    const startData = (await startRes.json()) as { release: { statusKey: string } };
+    expect(startData.release.statusKey).toBe('conflict_check');
+
     // Deploy staging -> applies staging FEATURE_FLAG_X
     const stg = await app.request(`/api/releases/${rel.id}/transition`, {
       method: 'POST',
@@ -417,7 +473,7 @@ describe('fluxa-api end-to-end IDP flows', () => {
     });
     expect(stg.status).toBe(200);
 
-    const stgEnvRes = await app.request('/api/services/svc-checkout-api/resolved-env?envKey=staging');
+    const stgEnvRes = await app.request('/api/services/svc-ledger-worker/resolved-env?envKey=staging');
     const stgEnv = (await stgEnvRes.json()) as { vars: Array<{ key: string; value: string }> };
     expect(stgEnv.vars.find((v) => v.key === 'FEATURE_FLAG_X')?.value).toBe('true');
 
@@ -446,7 +502,7 @@ describe('fluxa-api end-to-end IDP flows', () => {
       body: JSON.stringify({ transitionKey: 'deploy' }),
     })).status).toBe(200);
 
-    const prodEnvRes = await app.request('/api/services/svc-checkout-api/resolved-env?envKey=prod');
+    const prodEnvRes = await app.request('/api/services/svc-ledger-worker/resolved-env?envKey=prod');
     const prodEnv = (await prodEnvRes.json()) as { vars: Array<{ key: string; value: string }> };
     expect(prodEnv.vars.find((v) => v.key === 'LOG_LEVEL')?.value).toBe('error');
 

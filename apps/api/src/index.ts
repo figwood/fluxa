@@ -130,14 +130,29 @@ export function createApp(options?: CreateAppOptions) {
       }
     }
 
-    // Ensure new built-in wf-env-vars workflow exists even on previously seeded D1 app_state
-    if (!store.state.workflows.some((w) => w.id === 'wf-env-vars')) {
+    // Ensure new built-in wf-env-vars workflow (with conflict_check & conflict) exists even on previously seeded D1 app_state
+    const hasEnvVarsWf = store.state.workflows.some((w) => w.id === 'wf-env-vars');
+    const hasEnvVarsConflictCheck = store.state.workflowStatuses.some(
+      (s) => s.workflowId === 'wf-env-vars' && s.statusKey === 'conflict_check',
+    );
+    if (!hasEnvVarsWf || !hasEnvVarsConflictCheck) {
       const seed = createSeedData();
-      const wf = seed.workflows.find((w) => w.id === 'wf-env-vars');
-      if (wf) {
-        store.state.workflows.push(wf);
-        store.state.workflowStatuses.push(...seed.workflowStatuses.filter((s) => s.workflowId === 'wf-env-vars'));
-        store.state.workflowTransitions.push(...seed.workflowTransitions.filter((t) => t.workflowId === 'wf-env-vars'));
+      const seedWf = seed.workflows.find((w) => w.id === 'wf-env-vars');
+      if (seedWf) {
+        const existingWf = store.state.workflows.find((w) => w.id === 'wf-env-vars');
+        if (existingWf) {
+          existingWf.conflictRulesJson = seedWf.conflictRulesJson;
+        } else {
+          store.state.workflows.push(seedWf);
+        }
+        store.state.workflowStatuses = [
+          ...store.state.workflowStatuses.filter((s) => s.workflowId !== 'wf-env-vars'),
+          ...seed.workflowStatuses.filter((s) => s.workflowId === 'wf-env-vars'),
+        ];
+        store.state.workflowTransitions = [
+          ...store.state.workflowTransitions.filter((t) => t.workflowId !== 'wf-env-vars'),
+          ...seed.workflowTransitions.filter((t) => t.workflowId === 'wf-env-vars'),
+        ];
         await store.persist();
       }
     }
@@ -1613,6 +1628,12 @@ export function createApp(options?: CreateAppOptions) {
 
     if (wf.id === 'wf-env-vars' && parsed.data.services.length !== 1) {
       return c.json({ error: 'Environment Variables Release must select exactly one service.' }, 400);
+    }
+    if (wf.id === 'wf-env-vars' && (parsed.data.envChanges?.length ?? 0) === 0) {
+      return c.json(
+        { error: 'Environment Variables Release must include at least one variable change (create, update, or delete).' },
+        400,
+      );
     }
 
     const wfConfig = normalizeConflictConfig(safeJsonParse<Partial<ConflictCheckConfig>>(wf.conflictRulesJson, {}));

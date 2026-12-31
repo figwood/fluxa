@@ -267,6 +267,13 @@ export function App() {
     permissions: '',
   });
   const [showRoleModal, setShowRoleModal] = useState(false);
+  const [catalogSubTab, setCatalogSubTab] = useState<'systems' | 'services' | 'environments'>('systems');
+  const [catalogSystemSearch, setCatalogSystemSearch] = useState('');
+  const [catalogServiceSearch, setCatalogServiceSearch] = useState('');
+  const [catalogServiceSystemFilter, setCatalogServiceSystemFilter] = useState('');
+  const [showAddSystemModal, setShowAddSystemModal] = useState(false);
+  const [showAddServiceModal, setShowAddServiceModal] = useState(false);
+  const [showAddEnvModal, setShowAddEnvModal] = useState(false);
   const [newSys, setNewSys] = useState({ code: '', name: '', description: '', ownerEmail: 'lead@fluxa.dev', envKeys: ['staging', 'prod'] as string[], notifyGroupId: '' });
   const [newEnv, setNewEnv] = useState({ key: '', name: '', runtimeType: 'k8s' as 'k8s' | 'vm', requiresApproval: false, runtimeConfigJson: '{}' });
   const [newSvc, setNewSvc] = useState({ systemId: 'sys-payments', slug: '', name: '', repoProvider: 'github', repoRef: '' });
@@ -443,6 +450,7 @@ export function App() {
     try {
       await apiRequest('/api/systems', { method: 'POST', body: JSON.stringify(newSys) });
       setNewSys({ code: '', name: '', description: '', ownerEmail: 'lead@fluxa.dev', envKeys: ['staging', 'prod'], notifyGroupId: '' });
+      setShowAddSystemModal(false);
       await refreshAll();
       notify('System created');
     } catch (err) {
@@ -455,6 +463,7 @@ export function App() {
     try {
       await apiRequest('/api/environments', { method: 'POST', body: JSON.stringify(newEnv) });
       setNewEnv({ key: '', name: '', runtimeType: 'k8s', requiresApproval: false, runtimeConfigJson: '{}' });
+      setShowAddEnvModal(false);
       await refreshAll();
       notify('Environment created');
     } catch (err) {
@@ -467,6 +476,7 @@ export function App() {
     try {
       await apiRequest('/api/services', { method: 'POST', body: JSON.stringify(newSvc) });
       setNewSvc({ ...newSvc, slug: '', name: '', repoRef: '' });
+      setShowAddServiceModal(false);
       await refreshAll();
       notify('Service created');
     } catch (err) {
@@ -990,250 +1000,461 @@ export function App() {
             </>
           )}
 
-          {tab === 'catalog' && canAccessTab('catalog') && (
-            <>
-              <div className="card">
-                <div className="card-header">
-                  <h2 className="card-title">Systems (Projects)</h2>
+          {tab === 'catalog' && canAccessTab('catalog') && (() => {
+            const sysQuery = catalogSystemSearch.trim().toLowerCase();
+            const filteredSystems = systems.filter((sys) => {
+              if (!sysQuery) return true;
+              return (
+                sys.code.toLowerCase().includes(sysQuery) ||
+                sys.name.toLowerCase().includes(sysQuery) ||
+                (sys.description ?? '').toLowerCase().includes(sysQuery) ||
+                sys.ownerEmail.toLowerCase().includes(sysQuery)
+              );
+            });
+
+            const svcQuery = catalogServiceSearch.trim().toLowerCase();
+            const filteredServices = services.filter((svc) => {
+              if (catalogServiceSystemFilter && svc.systemId !== catalogServiceSystemFilter) return false;
+              if (!svcQuery) return true;
+              return (
+                svc.name.toLowerCase().includes(svcQuery) ||
+                svc.slug.toLowerCase().includes(svcQuery) ||
+                svc.systemName.toLowerCase().includes(svcQuery) ||
+                (svc.repoRef ?? '').toLowerCase().includes(svcQuery)
+              );
+            });
+
+            return (
+              <>
+                <div className="row" style={{ gap: 8, borderBottom: '1px solid var(--border)', marginBottom: 16 }}>
+                  <button
+                    type="button"
+                    className={`btn btn-sm ${catalogSubTab === 'systems' ? 'btn-primary' : ''}`}
+                    style={{ borderBottomLeftRadius: 0, borderBottomRightRadius: 0 }}
+                    onClick={() => setCatalogSubTab('systems')}
+                  >
+                    Systems
+                  </button>
+                  <button
+                    type="button"
+                    className={`btn btn-sm ${catalogSubTab === 'services' ? 'btn-primary' : ''}`}
+                    style={{ borderBottomLeftRadius: 0, borderBottomRightRadius: 0 }}
+                    onClick={() => setCatalogSubTab('services')}
+                  >
+                    Services &amp; Git Repositories
+                  </button>
+                  <button
+                    type="button"
+                    className={`btn btn-sm ${catalogSubTab === 'environments' ? 'btn-primary' : ''}`}
+                    style={{ borderBottomLeftRadius: 0, borderBottomRightRadius: 0 }}
+                    onClick={() => setCatalogSubTab('environments')}
+                  >
+                    Environments
+                  </button>
                 </div>
-                <form className="form-grid" onSubmit={handleCreateSystem} style={{ marginBottom: 14 }}>
-                  <div className="field">
-                    <label>Code</label>
-                    <input className="input mono" placeholder="pay" value={newSys.code} onChange={(e) => setNewSys({ ...newSys, code: e.target.value })} required />
-                  </div>
-                  <div className="field">
-                    <label>Name</label>
-                    <input className="input" placeholder="Payments Platform" value={newSys.name} onChange={(e) => setNewSys({ ...newSys, name: e.target.value })} required />
-                  </div>
-                  <div className="field">
-                    <label>Owner Email</label>
-                    <input className="input" type="email" value={newSys.ownerEmail} onChange={(e) => setNewSys({ ...newSys, ownerEmail: e.target.value })} required />
-                  </div>
-                  <div className="field">
-                    <label>Slack / Notify Group ID</label>
-                    <input className="input mono" placeholder="S07PAYMENTS" value={newSys.notifyGroupId} onChange={(e) => setNewSys({ ...newSys, notifyGroupId: e.target.value })} />
-                  </div>
-                  <button type="submit" className="btn btn-primary">Add System</button>
-                </form>
-                <div className="row" style={{ marginBottom: 14 }}>
-                  <span className="muted">Environments for new system:</span>
-                  {environments.map((env) => {
-                    const checked = newSys.envKeys.includes(env.key);
-                    return (
-                      <label key={env.key} className="row" style={{ cursor: 'pointer', fontSize: 12 }}>
+
+                {catalogSubTab === 'systems' && (
+                  <div className="card">
+                    <div className="card-header" style={{ flexWrap: 'wrap', gap: 10 }}>
+                      <h2 className="card-title">Systems (Projects)</h2>
+                      <div className="row" style={{ gap: 8, flexWrap: 'wrap' }}>
                         <input
-                          type="checkbox"
-                          checked={checked}
-                          onChange={() =>
-                            setNewSys((prev) => ({
-                              ...prev,
-                              envKeys: checked ? prev.envKeys.filter((k) => k !== env.key) : [...prev.envKeys, env.key],
-                            }))
-                          }
+                          className="input"
+                          style={{ width: 240 }}
+                          placeholder="Search systems..."
+                          value={catalogSystemSearch}
+                          onChange={(e) => setCatalogSystemSearch(e.target.value)}
                         />
-                        <span>{env.key} ({env.runtimeType ?? 'k8s'})</span>
-                      </label>
-                    );
-                  })}
-                </div>
-                <div className="table-wrap">
-                  <table>
-                    <thead>
-                      <tr>
-                        <th>Code</th>
-                        <th>Name</th>
-                        <th>Owner</th>
-                        <th>Environments</th>
-                        <th>Notify Group</th>
-                        <th>Services</th>
-                        <th>Members</th>
-                      </tr>
-                    </thead>
-                    <tbody>
-                      {systems.map((sys) => (
-                        <tr key={sys.id}>
-                          <td className="mono" style={{ fontWeight: 700 }}>{sys.code}</td>
-                          <td>
-                            <strong>{sys.name}</strong>
-                            <div className="muted">{sys.description}</div>
-                          </td>
-                          <td>{sys.ownerEmail}</td>
-                          <td>
-                            <div className="row">
-                              {(sys.envKeys ?? []).length === 0 && <span className="muted">—</span>}
-                              {(sys.envKeys ?? []).map((ek) => <span key={ek} className="badge">{ek}</span>)}
-                            </div>
-                          </td>
-                          <td className="mono muted">{sys.notifyGroupId || '—'}</td>
-                          <td>{sys.serviceCount}</td>
-                          <td>
-                            <div className="row">
-                              {sys.members.map((m) => (
-                                <span key={m.id} className="badge">{m.userEmail}: {m.roleName}</span>
-                              ))}
-                            </div>
-                          </td>
-                        </tr>
-                      ))}
-                    </tbody>
-                  </table>
-                </div>
-              </div>
-
-              <div className="card">
-                <div className="card-header">
-                  <h2 className="card-title">Environments (Kubernetes / VM)</h2>
-                </div>
-                <form className="form-grid" onSubmit={handleCreateEnvironment} style={{ marginBottom: 14 }}>
-                  <div className="field">
-                    <label>Key</label>
-                    <input className="input mono" placeholder="prod-vm" value={newEnv.key} onChange={(e) => setNewEnv({ ...newEnv, key: e.target.value })} required />
-                  </div>
-                  <div className="field">
-                    <label>Name</label>
-                    <input className="input" placeholder="Production VM" value={newEnv.name} onChange={(e) => setNewEnv({ ...newEnv, name: e.target.value })} required />
-                  </div>
-                  <div className="field">
-                    <label>Runtime</label>
-                    <select className="select" value={newEnv.runtimeType} onChange={(e) => setNewEnv({ ...newEnv, runtimeType: e.target.value as 'k8s' | 'vm' })}>
-                      <option value="k8s">Kubernetes (k8s)</option>
-                      <option value="vm">Virtual Machine (vm)</option>
-                    </select>
-                  </div>
-                  <div className="field">
-                    <label>Config JSON</label>
-                    <input className="input mono" placeholder='{"cluster":"prod-k8s","namespace":"default"}' value={newEnv.runtimeConfigJson} onChange={(e) => setNewEnv({ ...newEnv, runtimeConfigJson: e.target.value })} />
-                  </div>
-                  <div className="field">
-                    <label className="row" style={{ cursor: 'pointer', paddingBottom: 8 }}>
-                      <input type="checkbox" checked={newEnv.requiresApproval} onChange={(e) => setNewEnv({ ...newEnv, requiresApproval: e.target.checked })} />
-                      <span>Requires Approval</span>
-                    </label>
-                  </div>
-                  <button type="submit" className="btn btn-primary">Add Environment</button>
-                </form>
-                <div className="table-wrap">
-                  <table>
-                    <thead>
-                      <tr>
-                        <th>Key</th>
-                        <th>Name</th>
-                        <th>Runtime</th>
-                        <th>Approval</th>
-                        <th>Target Config</th>
-                      </tr>
-                    </thead>
-                    <tbody>
-                      {environments.map((env) => (
-                        <tr key={env.id}>
-                          <td className="mono">{env.key}</td>
-                          <td>{env.name}</td>
-                          <td><span className={`badge ${env.runtimeType === 'vm' ? 'badge-warning' : 'badge-primary'}`}>{env.runtimeType === 'vm' ? 'VM' : 'K8s'}</span></td>
-                          <td>{env.requiresApproval ? 'Required' : 'No'}</td>
-                          <td className="mono muted">{env.runtimeConfigJson ?? '{}'}</td>
-                        </tr>
-                      ))}
-                    </tbody>
-                  </table>
-                </div>
-              </div>
-
-              <div className="card">
-                <div className="card-header">
-                  <h2 className="card-title">Services &amp; Git Repositories</h2>
-                </div>
-                <form className="form-grid" onSubmit={handleCreateService} style={{ marginBottom: 14 }}>
-                  <div className="field">
-                    <label>System</label>
-                    <select className="select" value={newSvc.systemId} onChange={(e) => setNewSvc({ ...newSvc, systemId: e.target.value })}>
-                      {systems.map((s) => (
-                        <option key={s.id} value={s.id}>{s.name}</option>
-                      ))}
-                    </select>
-                  </div>
-                  <div className="field">
-                    <label>Slug</label>
-                    <input className="input mono" placeholder="invoice-api" value={newSvc.slug} onChange={(e) => setNewSvc({ ...newSvc, slug: e.target.value })} required />
-                  </div>
-                  <div className="field">
-                    <label>Name</label>
-                    <input className="input" placeholder="Invoice API" value={newSvc.name} onChange={(e) => setNewSvc({ ...newSvc, name: e.target.value })} required />
-                  </div>
-                  <div className="field">
-                    <label>Git Provider</label>
-                    <select className="select" value={newSvc.repoProvider} onChange={(e) => setNewSvc({ ...newSvc, repoProvider: e.target.value })}>
-                      <option value="github">github</option>
-                      <option value="gitlab">gitlab</option>
-                      <option value="simulated">simulated</option>
-                    </select>
-                  </div>
-                  <div className="field">
-                    <label>Git Repository URL</label>
-                    <input className="input mono" placeholder="https://github.com/org/repo" value={newSvc.repoRef} onChange={(e) => setNewSvc({ ...newSvc, repoRef: e.target.value })} />
-                  </div>
-                  <button type="submit" className="btn btn-primary">Add Service</button>
-                </form>
-
-                <div className="table-wrap">
-                  <table>
-                    <thead>
-                      <tr>
-                        <th>Service</th>
-                        <th>System</th>
-                        <th>Git Repository</th>
-                        <th>Active Versions</th>
-                        <th>Actions</th>
-                      </tr>
-                    </thead>
-                    <tbody>
-                      {services.map((svc) => (
-                        <tr key={svc.id}>
-                          <td>
-                            <strong>{svc.name}</strong>
-                            <div className="mono muted">{svc.slug}</div>
-                          </td>
-                          <td>{svc.systemName}</td>
-                          <td>
-                            <span className="badge" style={{ marginRight: 6 }}>{svc.repoProvider}</span>
-                            <span className="mono muted">{svc.repoRef || '—'}</span>
-                          </td>
-                          <td>
-                            <div className="row">
-                              {svc.envStates.length === 0 && <span className="muted">No deploys yet</span>}
-                              {svc.envStates.map((st) => (
-                                <span key={st.envKey} className={statusBadgeClass(st.healthStatus)}>
-                                  {st.envKey}: {st.activeVersion}
-                                </span>
-                              ))}
-                            </div>
-                          </td>
-                          <td>
-                            <button type="button" className="btn btn-sm" onClick={() => handleLoadTags(svc.slug)}>
-                              List Tags
-                            </button>
-                          </td>
-                        </tr>
-                      ))}
-                    </tbody>
-                  </table>
-                </div>
-
-                {tagsView && (
-                  <div style={{ marginTop: 14, paddingTop: 12, borderTop: '1px solid var(--border)' }}>
-                    <div className="row" style={{ justifyContent: 'space-between' }}>
-                      <strong>Tags for {tagsView.slug}</strong>
-                      <button type="button" className="btn btn-sm" onClick={() => setTagsView(null)}>Close</button>
+                        <button
+                          type="button"
+                          className="btn btn-primary"
+                          onClick={() => setShowAddSystemModal(true)}
+                        >
+                          + Add System
+                        </button>
+                      </div>
                     </div>
-                    <div className="row" style={{ marginTop: 8 }}>
-                      {tagsView.tags.map((t) => (
-                        <span key={t.name} className="badge badge-primary mono">{t.name} ({t.commitSha})</span>
-                      ))}
+                    <div className="table-wrap">
+                      <table>
+                        <thead>
+                          <tr>
+                            <th>Code</th>
+                            <th>Name</th>
+                            <th>Owner</th>
+                            <th>Environments</th>
+                            <th>Notify Group</th>
+                            <th>Services</th>
+                            <th>Members</th>
+                          </tr>
+                        </thead>
+                        <tbody>
+                          {filteredSystems.length === 0 ? (
+                            <tr>
+                              <td colSpan={7} className="muted" style={{ textAlign: 'center', padding: 24 }}>
+                                No systems match your search.
+                              </td>
+                            </tr>
+                          ) : (
+                            filteredSystems.map((sys) => (
+                              <tr key={sys.id}>
+                                <td className="mono" style={{ fontWeight: 700 }}>{sys.code}</td>
+                                <td>
+                                  <strong>{sys.name}</strong>
+                                  {sys.description && <div className="muted">{sys.description}</div>}
+                                </td>
+                                <td>{sys.ownerEmail}</td>
+                                <td>
+                                  <div className="row">
+                                    {(sys.envKeys ?? []).length === 0 && <span className="muted">—</span>}
+                                    {(sys.envKeys ?? []).map((ek) => <span key={ek} className="badge">{ek}</span>)}
+                                  </div>
+                                </td>
+                                <td className="mono muted">{sys.notifyGroupId || '—'}</td>
+                                <td>
+                                  <button
+                                    type="button"
+                                    className="btn btn-sm"
+                                    onClick={() => {
+                                      setCatalogServiceSystemFilter(sys.id);
+                                      setCatalogSubTab('services');
+                                    }}
+                                  >
+                                    {sys.serviceCount} services
+                                  </button>
+                                </td>
+                                <td>
+                                  <div className="row">
+                                    {sys.members.length === 0 && <span className="muted">—</span>}
+                                    {sys.members.map((m) => (
+                                      <span key={m.id} className="badge">{m.userEmail}: {m.roleName}</span>
+                                    ))}
+                                  </div>
+                                </td>
+                              </tr>
+                            ))
+                          )}
+                        </tbody>
+                      </table>
                     </div>
                   </div>
                 )}
-              </div>
-            </>
-          )}
+
+                {catalogSubTab === 'services' && (
+                  <div className="card">
+                    <div className="card-header" style={{ flexWrap: 'wrap', gap: 10 }}>
+                      <h2 className="card-title">Services &amp; Git Repositories</h2>
+                      <div className="row" style={{ gap: 8, flexWrap: 'wrap' }}>
+                        <select
+                          className="select"
+                          style={{ width: 190 }}
+                          value={catalogServiceSystemFilter}
+                          onChange={(e) => setCatalogServiceSystemFilter(e.target.value)}
+                        >
+                          <option value="">All Systems</option>
+                          {systems.map((s) => (
+                            <option key={s.id} value={s.id}>{s.name}</option>
+                          ))}
+                        </select>
+                        <input
+                          className="input"
+                          style={{ width: 240 }}
+                          placeholder="Search services or repos..."
+                          value={catalogServiceSearch}
+                          onChange={(e) => setCatalogServiceSearch(e.target.value)}
+                        />
+                        {(catalogServiceSystemFilter || catalogServiceSearch) && (
+                          <button
+                            type="button"
+                            className="btn btn-sm"
+                            onClick={() => {
+                              setCatalogServiceSystemFilter('');
+                              setCatalogServiceSearch('');
+                            }}
+                          >
+                            Clear
+                          </button>
+                        )}
+                        <button
+                          type="button"
+                          className="btn btn-primary"
+                          onClick={() => {
+                            if (catalogServiceSystemFilter) {
+                              setNewSvc((prev) => ({ ...prev, systemId: catalogServiceSystemFilter }));
+                            }
+                            setShowAddServiceModal(true);
+                          }}
+                        >
+                          + Add Service
+                        </button>
+                      </div>
+                    </div>
+
+                    <div className="table-wrap">
+                      <table>
+                        <thead>
+                          <tr>
+                            <th>Service</th>
+                            <th>System</th>
+                            <th>Git Repository</th>
+                            <th>Active Versions</th>
+                            <th style={{ width: 120 }}>Actions</th>
+                          </tr>
+                        </thead>
+                        <tbody>
+                          {filteredServices.length === 0 ? (
+                            <tr>
+                              <td colSpan={5} className="muted" style={{ textAlign: 'center', padding: 24 }}>
+                                No services match your filters.
+                              </td>
+                            </tr>
+                          ) : (
+                            filteredServices.map((svc) => (
+                              <tr key={svc.id}>
+                                <td>
+                                  <strong>{svc.name}</strong>
+                                  <div className="mono muted">{svc.slug}</div>
+                                </td>
+                                <td>{svc.systemName}</td>
+                                <td>
+                                  <span className="badge" style={{ marginRight: 6 }}>{svc.repoProvider}</span>
+                                  <span className="mono muted">{svc.repoRef || '—'}</span>
+                                </td>
+                                <td>
+                                  <div className="row">
+                                    {svc.envStates.length === 0 && <span className="muted">No deploys yet</span>}
+                                    {svc.envStates.map((st) => (
+                                      <span key={st.envKey} className={statusBadgeClass(st.healthStatus)}>
+                                        {st.envKey}: {st.activeVersion}
+                                      </span>
+                                    ))}
+                                  </div>
+                                </td>
+                                <td>
+                                  <button type="button" className="btn btn-sm" onClick={() => handleLoadTags(svc.slug)}>
+                                    List Tags
+                                  </button>
+                                </td>
+                              </tr>
+                            ))
+                          )}
+                        </tbody>
+                      </table>
+                    </div>
+                  </div>
+                )}
+
+                {catalogSubTab === 'environments' && (
+                  <div className="card">
+                    <div className="card-header">
+                      <h2 className="card-title">Environments (Kubernetes / VM)</h2>
+                      <button
+                        type="button"
+                        className="btn btn-primary"
+                        onClick={() => setShowAddEnvModal(true)}
+                      >
+                        + Add Environment
+                      </button>
+                    </div>
+                    <div className="table-wrap">
+                      <table>
+                        <thead>
+                          <tr>
+                            <th>Key</th>
+                            <th>Name</th>
+                            <th>Runtime</th>
+                            <th>Approval</th>
+                            <th>Target Config</th>
+                          </tr>
+                        </thead>
+                        <tbody>
+                          {environments.map((env) => (
+                            <tr key={env.id}>
+                              <td className="mono">{env.key}</td>
+                              <td>{env.name}</td>
+                              <td>
+                                <span className={`badge ${env.runtimeType === 'vm' ? 'badge-warning' : 'badge-primary'}`}>
+                                  {env.runtimeType === 'vm' ? 'VM' : 'K8s'}
+                                </span>
+                              </td>
+                              <td>{env.requiresApproval ? 'Required' : 'No'}</td>
+                              <td className="mono muted">{env.runtimeConfigJson ?? '{}'}</td>
+                            </tr>
+                          ))}
+                        </tbody>
+                      </table>
+                    </div>
+                  </div>
+                )}
+
+                {showAddSystemModal && (
+                  <div className="modal-backdrop" onClick={() => setShowAddSystemModal(false)}>
+                    <form className="modal" onClick={(e) => e.stopPropagation()} onSubmit={handleCreateSystem}>
+                      <div className="modal-header">
+                        <h3 className="modal-title">Add System</h3>
+                        <button type="button" className="btn btn-sm" onClick={() => setShowAddSystemModal(false)}>Close</button>
+                      </div>
+                      <div className="form-grid" style={{ display: 'grid', gridTemplateColumns: 'repeat(2, minmax(0, 1fr))', gap: 12 }}>
+                        <div className="field">
+                          <label>Code</label>
+                          <input className="input mono" placeholder="pay" value={newSys.code} onChange={(e) => setNewSys({ ...newSys, code: e.target.value })} required />
+                        </div>
+                        <div className="field">
+                          <label>Name</label>
+                          <input className="input" placeholder="Payments Platform" value={newSys.name} onChange={(e) => setNewSys({ ...newSys, name: e.target.value })} required />
+                        </div>
+                        <div className="field">
+                          <label>Owner Email</label>
+                          <input className="input" type="email" value={newSys.ownerEmail} onChange={(e) => setNewSys({ ...newSys, ownerEmail: e.target.value })} required />
+                        </div>
+                        <div className="field">
+                          <label>Slack / Notify Group ID</label>
+                          <input className="input mono" placeholder="S07PAYMENTS" value={newSys.notifyGroupId} onChange={(e) => setNewSys({ ...newSys, notifyGroupId: e.target.value })} />
+                        </div>
+                        <div className="field" style={{ gridColumn: '1 / -1' }}>
+                          <label>Description</label>
+                          <input className="input" placeholder="Brief description of this system" value={newSys.description} onChange={(e) => setNewSys({ ...newSys, description: e.target.value })} />
+                        </div>
+                        <div className="field" style={{ gridColumn: '1 / -1' }}>
+                          <label>Environments</label>
+                          <div className="row" style={{ gap: 14, flexWrap: 'wrap', paddingTop: 4 }}>
+                            {environments.map((env) => {
+                              const checked = newSys.envKeys.includes(env.key);
+                              return (
+                                <label key={env.key} className="row" style={{ cursor: 'pointer', fontSize: 13 }}>
+                                  <input
+                                    type="checkbox"
+                                    checked={checked}
+                                    onChange={() =>
+                                      setNewSys((prev) => ({
+                                        ...prev,
+                                        envKeys: checked ? prev.envKeys.filter((k) => k !== env.key) : [...prev.envKeys, env.key],
+                                      }))
+                                    }
+                                  />
+                                  <span>{env.key} ({env.runtimeType ?? 'k8s'})</span>
+                                </label>
+                              );
+                            })}
+                          </div>
+                        </div>
+                      </div>
+                      <div className="modal-footer" style={{ display: 'flex', justifyContent: 'flex-end', gap: 8, marginTop: 16 }}>
+                        <button type="button" className="btn" onClick={() => setShowAddSystemModal(false)}>Cancel</button>
+                        <button type="submit" className="btn btn-primary">Add System</button>
+                      </div>
+                    </form>
+                  </div>
+                )}
+
+                {showAddServiceModal && (
+                  <div className="modal-backdrop" onClick={() => setShowAddServiceModal(false)}>
+                    <form className="modal" onClick={(e) => e.stopPropagation()} onSubmit={handleCreateService}>
+                      <div className="modal-header">
+                        <h3 className="modal-title">Add Service</h3>
+                        <button type="button" className="btn btn-sm" onClick={() => setShowAddServiceModal(false)}>Close</button>
+                      </div>
+                      <div className="form-grid" style={{ display: 'grid', gridTemplateColumns: 'repeat(2, minmax(0, 1fr))', gap: 12 }}>
+                        <div className="field">
+                          <label>System</label>
+                          <select className="select" style={{ width: '100%' }} value={newSvc.systemId} onChange={(e) => setNewSvc({ ...newSvc, systemId: e.target.value })}>
+                            {systems.map((s) => (
+                              <option key={s.id} value={s.id}>{s.name}</option>
+                            ))}
+                          </select>
+                        </div>
+                        <div className="field">
+                          <label>Git Provider</label>
+                          <select className="select" style={{ width: '100%' }} value={newSvc.repoProvider} onChange={(e) => setNewSvc({ ...newSvc, repoProvider: e.target.value })}>
+                            <option value="github">github</option>
+                            <option value="gitlab">gitlab</option>
+                            <option value="simulated">simulated</option>
+                          </select>
+                        </div>
+                        <div className="field">
+                          <label>Slug</label>
+                          <input className="input mono" placeholder="invoice-api" value={newSvc.slug} onChange={(e) => setNewSvc({ ...newSvc, slug: e.target.value })} required />
+                        </div>
+                        <div className="field">
+                          <label>Name</label>
+                          <input className="input" placeholder="Invoice API" value={newSvc.name} onChange={(e) => setNewSvc({ ...newSvc, name: e.target.value })} required />
+                        </div>
+                        <div className="field" style={{ gridColumn: '1 / -1' }}>
+                          <label>Git Repository URL</label>
+                          <input className="input mono" placeholder="https://github.com/org/repo" value={newSvc.repoRef} onChange={(e) => setNewSvc({ ...newSvc, repoRef: e.target.value })} />
+                        </div>
+                      </div>
+                      <div className="modal-footer" style={{ display: 'flex', justifyContent: 'flex-end', gap: 8, marginTop: 16 }}>
+                        <button type="button" className="btn" onClick={() => setShowAddServiceModal(false)}>Cancel</button>
+                        <button type="submit" className="btn btn-primary">Add Service</button>
+                      </div>
+                    </form>
+                  </div>
+                )}
+
+                {showAddEnvModal && (
+                  <div className="modal-backdrop" onClick={() => setShowAddEnvModal(false)}>
+                    <form className="modal" onClick={(e) => e.stopPropagation()} onSubmit={handleCreateEnvironment}>
+                      <div className="modal-header">
+                        <h3 className="modal-title">Add Environment</h3>
+                        <button type="button" className="btn btn-sm" onClick={() => setShowAddEnvModal(false)}>Close</button>
+                      </div>
+                      <div className="form-grid" style={{ display: 'grid', gridTemplateColumns: 'repeat(2, minmax(0, 1fr))', gap: 12 }}>
+                        <div className="field">
+                          <label>Key</label>
+                          <input className="input mono" placeholder="prod-vm" value={newEnv.key} onChange={(e) => setNewEnv({ ...newEnv, key: e.target.value })} required />
+                        </div>
+                        <div className="field">
+                          <label>Name</label>
+                          <input className="input" placeholder="Production VM" value={newEnv.name} onChange={(e) => setNewEnv({ ...newEnv, name: e.target.value })} required />
+                        </div>
+                        <div className="field">
+                          <label>Runtime</label>
+                          <select className="select" style={{ width: '100%' }} value={newEnv.runtimeType} onChange={(e) => setNewEnv({ ...newEnv, runtimeType: e.target.value as 'k8s' | 'vm' })}>
+                            <option value="k8s">Kubernetes (k8s)</option>
+                            <option value="vm">Virtual Machine (vm)</option>
+                          </select>
+                        </div>
+                        <div className="field" style={{ display: 'flex', alignItems: 'flex-end', paddingBottom: 6 }}>
+                          <label className="row" style={{ cursor: 'pointer' }}>
+                            <input type="checkbox" checked={newEnv.requiresApproval} onChange={(e) => setNewEnv({ ...newEnv, requiresApproval: e.target.checked })} />
+                            <span>Requires Approval</span>
+                          </label>
+                        </div>
+                        <div className="field" style={{ gridColumn: '1 / -1' }}>
+                          <label>Config JSON</label>
+                          <input className="input mono" placeholder='{"cluster":"prod-k8s","namespace":"default"}' value={newEnv.runtimeConfigJson} onChange={(e) => setNewEnv({ ...newEnv, runtimeConfigJson: e.target.value })} />
+                        </div>
+                      </div>
+                      <div className="modal-footer" style={{ display: 'flex', justifyContent: 'flex-end', gap: 8, marginTop: 16 }}>
+                        <button type="button" className="btn" onClick={() => setShowAddEnvModal(false)}>Cancel</button>
+                        <button type="submit" className="btn btn-primary">Add Environment</button>
+                      </div>
+                    </form>
+                  </div>
+                )}
+
+                {tagsView && (
+                  <div className="modal-backdrop" onClick={() => setTagsView(null)}>
+                    <div className="modal" onClick={(e) => e.stopPropagation()}>
+                      <div className="modal-header">
+                        <h3 className="modal-title">Tags for <span className="mono">{tagsView.slug}</span></h3>
+                        <button type="button" className="btn btn-sm" onClick={() => setTagsView(null)}>Close</button>
+                      </div>
+                      <div className="row" style={{ flexWrap: 'wrap', gap: 8 }}>
+                        {tagsView.tags.length === 0 ? (
+                          <span className="muted">No tags found.</span>
+                        ) : (
+                          tagsView.tags.map((t) => (
+                            <span key={t.name} className="badge badge-primary mono">{t.name} ({t.commitSha})</span>
+                          ))
+                        )}
+                      </div>
+                    </div>
+                  </div>
+                )}
+              </>
+            );
+          })()}
 
           {tab === 'releases' && (() => {
             const nowMs = Date.now();
